@@ -13,6 +13,8 @@ cargo test --workspace
 cargo xtask --help   # build and packaging tasks
 ```
 
+To try the input method, run `cargo xtask install`, then add UViet under System Settings > Keyboard > Input Sources. After a code change, run it again and switch input sources away and back.
+
 The settings app uses a development revision of [Rune](https://github.com/anomalyco/rune). To check your setup, install the CLI at the revision pinned in `Cargo.toml`:
 
 ```sh

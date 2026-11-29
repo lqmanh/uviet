@@ -9,3 +9,21 @@ workspace = true
 
 [dependencies]
 uviet-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
+    "NSEvent",
+] }
+objc2-foundation = { version = "0.3.2", features = [
+    "NSBundle",
+    "NSObjCRuntime",
+    "NSRange",
+    "NSString",
+] }
+objc2-input-method-kit = "0.3.2"
+
+[[bin]]
+name = "UViet"
+path = "src/main.rs"

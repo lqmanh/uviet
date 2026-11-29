@@ -1,6 +1,6 @@
 # Icons
 
-UViet's mark is a handwritten **ư**, the most distinctly Vietnamese letter, with its horn as the accent. `uviet.svg` is the app icon master, `uviet-mark.svg` the in-app and docs logo, and `menubar-*.svg` the input-source icons for each mode.
+UViet's mark is a handwritten **ư**, one of the most distinctly Vietnamese letter, with its horn as the accent. `uviet-mark.svg`, the in-app and docs logo, is the only master. Everything else is generated from it.
 
 ## Source
 
@@ -15,13 +15,13 @@ The glyph is ư from [Charm](https://github.com/google/fonts/tree/main/ofl/charm
 
 ## Palette
 
-| Use | Background | Letter | Horn |
-| --- | --- | --- | --- |
+| Use   | Background      | Letter        | Horn                |
+| ----- | --------------- | ------------- | ------------------- |
 | Light | cream `#f4f3ef` | ink `#1f2024` | vermilion `#e8401f` |
-| Dark | ink or darker | cream | vermilion `#ff5532` |
+| Dark  | ink or darker   | cream         | vermilion `#ff5532` |
 
 The two vermilions keep the horn above 3:1 contrast on each background.
 
 ## Export
 
-Run `cargo xtask icons` after editing an SVG and commit the outputs, so builds don't need the export tools. The app icon is an `.icns` because the layered format needs Xcode.
+Edit only `uviet-mark.svg`, then run `cargo xtask icons` and commit the outputs, so builds don't need the export tools. The app icon is an `.icns` because the layered format needs Xcode.
