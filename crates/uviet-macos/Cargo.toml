@@ -1,0 +1,11 @@
+[package]
+name = "uviet-macos"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+uviet-core.workspace = true

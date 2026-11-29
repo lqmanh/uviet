@@ -1,0 +1,11 @@
+[package]
+name = "uviet-core"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+uvie.workspace = true

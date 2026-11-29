@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/uviet-core",
+    "crates/uviet-macos",
+    "crates/uviet-ui",
+    "xtask",
+]
+
+[workspace.package]
+edition = "2024"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+
+[workspace.dependencies]
+uvie = "=3.1.6"
+uviet-core = { path = "crates/uviet-core" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }
