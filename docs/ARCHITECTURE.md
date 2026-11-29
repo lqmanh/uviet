@@ -1,30 +1,30 @@
 # Architecture
 
-UViet separates composition policy, operating-system integration, and settings presentation so each can evolve without leaking platform concerns into the others.
+UViet keeps composition policy, operating-system integration and the settings UI apart, so each can evolve without leaking platform concerns into the others.
 
-## Boundaries
+## Crates
 
-- `uviet-core` owns per-client composition sessions and shared domain/configuration types. It uses `uvie` directly and has no operating-system or UI dependencies.
-- `uviet-macos` owns the InputMethodKit lifecycle, client-specific state, text rendering, and platform bundle integration. It does not link Rune.
-- `uviet-ui` is the Rune settings application. It does not process live keyboard input or own composition state.
-- `xtask` contains build and packaging automation, not production behavior.
+- `uviet-core`: composition sessions and shared configuration, built directly on `uvie`. It has no OS or UI dependencies, so it stays portable and testable.
+- `uviet-macos`: the InputMethodKit input method.
+- `uviet-ui`: the Rune settings app. It never handles live input.
+- `xtask`: build and packaging automation.
 
-Dependencies point toward `uviet-core`; it never depends on a platform adapter or the UI.
+Dependencies point toward `uviet-core`, never away from it.
 
 ## Runtime
 
-The input-method process and settings application are separate. InputMethodKit owns live composition, with independent state for each client.
-
-The settings application never shares mutable engine state with the input method. Configuration crosses the process boundary as a versioned document whose schema and validation live in `uviet-core`. The settings application validates before publishing; the input method validates again on load, and keeps its last valid configuration when a document is invalid or has a version it does not support. A new configuration takes effect only at a session boundary, so an active composition finishes under the rules it started with. The transport between the processes is not yet decided.
-
-Marked text is the baseline rendering path. Global keyboard interception and Accessibility text injection are not fallback mechanisms in the base architecture.
+- The input method and the settings app are separate processes, so the UI can't disrupt typing.
+- Each client gets its own session, so composition state never leaks between apps.
+- Vietnamese and English are modes of one input method rather than separate input sources. The input method stays active in every app, so it can remember the mode per app.
+- Settings cross the process boundary as a versioned document validated by `uviet-core` on both sides. An invalid or unsupported document is ignored in favor of the last valid one. The transport isn't decided yet.
+- Composition renders as marked text. Global key interception and Accessibility injection aren't used, because they need extra permissions and race with apps.
 
 ## Invariants
 
-- Only platform adapters interact with keyboard events, text clients, selections, ranges, and focus lifecycle.
-- Platform adapters translate between native text units and engine operations; `uviet-core` remains unaware of those units.
-- When text or caret state changes outside the session's control, the adapter commits any marked text still shown in the client, then discards engine state. If the client has already removed or altered the marked range, the adapter discards engine state without inserting anything. Outside changes include client deactivation, `commitComposition`, mouse events in the client, and a selection or marked range that no longer matches what the session set.
-- Settings changes cannot silently reinterpret an active composition under different rules.
-- Rune and its runtime dependencies never enter the input-method process.
+- Only platform adapters touch keyboard events, text clients, selections and native text units.
+- `uviet-core` describes outcomes independently of rendering (text to show, text to commit, a key to pass through), so any input path can render them.
+- When text or the caret changes outside the session's control, visible marked text is committed, then the session resets. If the client already changed the marked range, the session just resets. Typed text is never lost or duplicated.
+- Settings changes apply only at session boundaries, so an active composition never switches rules mid-word.
+- Rune never enters the input-method process, which stays small and stable.
 - Typed content is never logged by default.
-- Alternative input paths, if introduced later, must have exclusive ownership of input for the affected client.
+- An alternative input path, if ever added, owns input exclusively for the clients it serves.

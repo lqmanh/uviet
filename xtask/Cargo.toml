@@ -8,3 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+resvg = { version = "0.50", default-features = false }
+xshell = "0.2"
