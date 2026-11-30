@@ -1,19 +1,35 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, define_class, msg_send};
-use objc2_app_kit::{NSEvent, NSEventMask};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
 use objc2_foundation::NSUInteger;
 use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Config, Disposition, Edit, Outcome, Session};
 
 use crate::client::apply_edits;
-use crate::event::map_event;
+use crate::event::{map_event, toggle_chord};
+
+/// The daily-driver combo until slice 3's settings transport: Telex with
+/// modern orthography and the English dictionary override.
+fn config() -> Config {
+    Config {
+        modern_orthography: true,
+        ..Config::default()
+    }
+}
+
+/// The language is global, shared by every client: English passes every
+/// key through, Vietnamese composes. Per-app memory replaces it in slice 4.
+static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 pub struct Ivars {
     session: RefCell<Session>,
+    /// Both chord modifiers are held and no key has intervened since.
+    chord_armed: Cell<bool>,
 }
 
 define_class!(
@@ -40,7 +56,8 @@ define_class!(
             input_client: Option<&AnyObject>,
         ) -> Option<Retained<Self>> {
             let this = this.set_ivars(Ivars {
-                session: RefCell::new(Session::new(Config::default())),
+                session: RefCell::new(Session::new(config())),
+                chord_armed: Cell::new(false),
             });
             // SAFETY: the superclass initializer is invoked on a fully
             // allocated instance with the arguments InputMethodKit passed.
@@ -54,15 +71,20 @@ define_class!(
             }
         }
 
+        // The mask beyond keyDown forfeits InputMethodKit's default mouse
+        // handling, so click-to-commit is dispatched in `handle_event`.
         #[unsafe(method(recognizedEvents:))]
         fn recognized_events(&self, _sender: Option<&AnyObject>) -> NSUInteger {
-            NSEventMask::KeyDown.bits() as NSUInteger
+            (NSEventMask::KeyDown
+                | NSEventMask::FlagsChanged
+                | NSEventMask::LeftMouseDown)
+                .bits() as NSUInteger
         }
 
         #[unsafe(method(handleEvent:client:))]
         fn handle_event(&self, event: Option<&NSEvent>, client: Option<&AnyObject>) -> bool {
             match (event, client) {
-                (Some(event), Some(client)) => self.handle_key(event, client),
+                (Some(event), Some(client)) => self.handle_any(event, client),
                 _ => false,
             }
         }
@@ -84,12 +106,60 @@ define_class!(
 );
 
 impl UVietInputController {
+    fn handle_any(&self, event: &NSEvent, client: &AnyObject) -> bool {
+        match event.r#type() {
+            NSEventType::KeyDown => {
+                // A real key makes the held modifiers a shortcut, not a
+                // toggle chord.
+                self.ivars().chord_armed.set(false);
+                self.handle_key(event, client)
+            }
+            NSEventType::FlagsChanged => {
+                self.handle_flags_changed(event, client);
+                false
+            }
+            NSEventType::LeftMouseDown => {
+                self.ivars().chord_armed.set(false);
+                // The caret is about to move somewhere the session cannot
+                // track: commit whatever is shown, then let the click land.
+                self.finish_with_client(Some(client));
+                false
+            }
+            _ => false,
+        }
+    }
+
     fn handle_key(&self, event: &NSEvent, client: &AnyObject) -> bool {
         self.guarded(Some(client), false, || {
-            let outcome = self.ivars().session.borrow_mut().handle(map_event(event));
+            let outcome = {
+                let mut session = self.ivars().session.borrow_mut();
+                if ENGLISH.load(Ordering::Relaxed) {
+                    session.finish()
+                } else {
+                    session.handle(map_event(event))
+                }
+            };
             apply_edits(client, &outcome.edits);
             outcome.disposition == Disposition::Consume
         })
+    }
+
+    /// Releasing Control+Shift alone flips the language, committing any
+    /// live composition first.
+    fn handle_flags_changed(&self, event: &NSEvent, client: &AnyObject) {
+        let armed = self.ivars().chord_armed.get();
+        let (armed, toggle) = toggle_chord(armed, event.modifierFlags());
+        self.ivars().chord_armed.set(armed);
+        if toggle {
+            self.toggle_language(client);
+        }
+    }
+
+    /// Commits the live composition as shown, so it never gets
+    /// reinterpreted under the other language.
+    fn toggle_language(&self, client: &AnyObject) {
+        ENGLISH.fetch_xor(true, Ordering::Relaxed);
+        self.finish_with_client(Some(client));
     }
 
     fn finish_with_client(&self, client: Option<&AnyObject>) {

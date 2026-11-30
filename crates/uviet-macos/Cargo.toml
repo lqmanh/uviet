@@ -14,13 +14,17 @@ uviet-core.workspace = true
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
+    "NSAttributedString",
     "NSEvent",
 ] }
 objc2-foundation = { version = "0.3.2", features = [
+    "NSAttributedString",
     "NSBundle",
+    "NSDictionary",
     "NSObjCRuntime",
     "NSRange",
     "NSString",
+    "NSValue",
 ] }
 objc2-input-method-kit = "0.3.2"
 
