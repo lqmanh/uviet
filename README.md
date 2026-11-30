@@ -4,23 +4,33 @@
 
 A Vietnamese input method for macOS, powered by [uvie-rs](https://github.com/uvie-project/uvie-rs).
 
+## Install
+
+1. Open the downloaded DMG and drag UViet into Applications.
+2. First launch: right-click UViet in Applications and choose **Open** (it isn't notarized, so Gatekeeper needs a one-time approval).
+3. Click **Install** in the UViet window, then add UViet under System Settings → Keyboard → Input Sources.
+4. Turn off **Show Input menu in menu bar** — UViet shows its own icon there, and the menu switches Vietnamese and English. The toggle shortcut also switches it; the default is Control+Shift, pressed and released without another key.
+
 ## Development
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo xtask --help   # build and packaging tasks
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo xtask bundle   # UVietIM.app + UViet.app under target/bundle
 ```
 
-To try the input method, run `cargo xtask install`, then add UViet under System Settings > Keyboard > Input Sources. After a code change, run it again and switch input sources away and back.
+- UI dev loop: `cargo run -p uviet-ui` (Install is disabled, since there is no bundled input method).
+- Input-method dev loop: `cargo xtask install` — bundles, copies UViet.app to ~/Applications and runs its install mode.
+- `cargo xtask dmg` packages the disk image; `cargo xtask uninstall` reverses an install.
 
-The settings app uses a development revision of [Rune](https://github.com/anomalyco/rune). To check your setup, install the CLI at the revision pinned in `Cargo.toml`:
-
-```sh
-cargo install --git https://github.com/anomalyco/rune --rev <pinned-rev> rune-cli
-rune doctor
-rune check
-```
+Rune is pinned to a development revision, with the matching `[patch.crates-io]` entries in `Cargo.toml`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for boundaries and invariants.
+
+## Next
+
+- Per-app language memory.
+- Macros.
+- Automated e2e tests.
+- Move seeding, which rebuilds a session from a word already in the document, to uvie-rs.

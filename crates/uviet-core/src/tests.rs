@@ -4,7 +4,10 @@
 
 use crate::key::{Key, KeyEvent};
 use crate::outcome::{Disposition, Edit, Outcome};
+use crate::seed::keystrokes;
+use crate::settings::{Method, Settings, ToggleShortcut};
 use crate::{Config, Session};
+use std::path::PathBuf;
 use uvie::InputMethod;
 
 /// A minimal marked-text client: final text plus a live marked range.
@@ -81,6 +84,16 @@ fn assert_consumed(outcome: &Outcome) {
 
 fn assert_passed(outcome: &Outcome) {
     assert_eq!(outcome.disposition, Disposition::Pass, "key not passed");
+}
+
+fn seeded(config: Config, word: &str) -> Session {
+    let mut session = Session::new(config);
+    assert!(session.seed(word), "seed {word:?}");
+    session
+}
+
+fn assert_edit(outcome: &Outcome, expected: Edit) {
+    assert_eq!(outcome.edits, vec![expected]);
 }
 
 #[test]
@@ -175,79 +188,66 @@ fn return_commits_with_newline_boundary_and_passes() {
 }
 
 #[test]
-fn backspace_edits_the_composing_word() {
+fn backspace_edits_or_passes_through() {
+    let key = KeyEvent::new(Key::Backspace);
+
     let mut s = Session::new(Config::default());
     let mut screen = Screen::new();
     screen.type_text(&mut s, "vie");
-    let key = KeyEvent::new(Key::Backspace);
     let outcome = s.handle(key);
     assert_consumed(&outcome);
     screen.apply(&outcome, key);
     assert_eq!(screen.marked, "vi");
-}
 
-#[test]
-fn backspace_drains_invisible_raw_keys() {
     // "aow" renders "ao": the 'w' produced no glyph, so the first
-    // Backspace must keep draining until the visible word changes.
+    // Backspace keeps draining until the visible word changes.
     let mut s = Session::new(Config::default());
     let mut screen = Screen::new();
     screen.type_text(&mut s, "aow");
     assert_eq!(screen.marked, "ao");
-
-    let key = KeyEvent::new(Key::Backspace);
     let outcome = s.handle(key);
     assert_consumed(&outcome);
     screen.apply(&outcome, key);
     assert_eq!(screen.marked, "a");
-}
 
-#[test]
-fn backspace_when_not_composing_passes_through() {
+    // Nothing composing: the key belongs to the client.
     let mut s = Session::new(Config::default());
-    let key = KeyEvent::new(Key::Backspace);
     let outcome = s.handle(key);
     assert_passed(&outcome);
     assert!(outcome.edits.is_empty(), "no synthetic edits: {outcome:?}");
 }
 
 #[test]
-fn escape_restores_the_literal_keystrokes() {
+fn escape_restores_or_passes_through() {
+    let key = KeyEvent::new(Key::Escape);
+
+    // A Vietnamese composition restores its literal keystrokes.
     let mut s = Session::new(Config::default());
     let mut screen = Screen::new();
     screen.type_text(&mut s, "vieet");
     assert_eq!(screen.marked, "viêt");
-
-    let key = KeyEvent::new(Key::Escape);
     let outcome = s.handle(key);
     assert_consumed(&outcome);
     screen.apply(&outcome, key);
     assert_eq!(screen.text, "vieet");
     assert_eq!(screen.marked, "");
     assert!(!s.is_composing());
-}
 
-#[test]
-fn escape_restores_whole_word_after_syllable_split() {
-    // "bister" renders "bítẻ" after a V-C-V split; Escape must restore
-    // the WHOLE raw word.
+    // After a V-C-V split, Escape restores the whole raw word, not just
+    // the last syllable: "bister" shows "bítẻ".
     let mut s = Session::new(Config::default());
     let mut screen = Screen::new();
     screen.type_text(&mut s, "bister");
-    let key = KeyEvent::new(Key::Escape);
     let outcome = s.handle(key);
     assert_consumed(&outcome);
     screen.apply(&outcome, key);
     assert_eq!(screen.text, "bister");
-}
 
-#[test]
-fn escape_passes_through_when_nothing_to_restore() {
-    // "abc" renders literally - nothing to restore.
+    // A literal word has nothing to restore; Escape passes through, and a
+    // second press while idle injects nothing.
     let mut s = Session::new(Config::default());
     let mut screen = Screen::new();
     screen.type_text(&mut s, "abc");
-    let key = KeyEvent::new(Key::Escape);
     let outcome = s.handle(key);
     assert_passed(&outcome);
     screen.apply(&outcome, key);
@@ -257,6 +257,79 @@ fn escape_passes_through_when_nothing_to_restore() {
     let outcome = s.handle(key);
     assert_passed(&outcome);
     assert!(outcome.edits.is_empty());
+}
+
+#[test]
+fn settings_default_is_the_daily_driver() {
+    let settings = Settings::default();
+    assert_eq!(settings.input_method, Method::Telex);
+    assert!(settings.modern_orthography && settings.english_override);
+    assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
+    assert_eq!(settings.toggle_shortcut, ToggleShortcut::ControlShift);
+    // The daily driver reaches the engine intact.
+    let config = settings.to_config();
+    assert!(config.method == InputMethod::Telex);
+    assert!(config.modern_orthography && config.english_override);
+    let raw = serde_json::to_string(&settings).unwrap();
+    assert!(raw.contains("\"control+shift\""), "{raw}");
+}
+
+#[test]
+fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
+    let settings = Settings::parse(
+        r#"{"input_method":"simple-telex","toggle_shortcut":"option+shift","future":42}"#,
+    )
+    .unwrap();
+    assert_eq!(settings.input_method, Method::SimpleTelex);
+    assert_eq!(settings.toggle_shortcut, ToggleShortcut::OptionShift);
+    // Every missing field took its default.
+    assert!(settings.modern_orthography && settings.english_override);
+    assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
+}
+
+#[test]
+fn settings_invalid_json_is_an_error() {
+    assert!(Settings::parse("{").is_err());
+    assert!(Settings::parse(r#"{"input_method":"morse"}"#).is_err());
+}
+
+#[test]
+fn settings_path_follows_xdg_then_home() {
+    let path = |xdg: Option<&str>, home: Option<&str>| {
+        Settings::path_with(xdg.map(Into::into), home.map(Into::into))
+    };
+    assert_eq!(
+        path(Some("/cfg"), Some("/home/me")),
+        Some(PathBuf::from("/cfg/uviet/settings.json"))
+    );
+    assert_eq!(
+        path(None, Some("/home/me")),
+        Some(PathBuf::from("/home/me/.config/uviet/settings.json"))
+    );
+    // An empty XDG_CONFIG_HOME falls back to HOME.
+    assert_eq!(
+        path(Some(""), Some("/home/me")),
+        Some(PathBuf::from("/home/me/.config/uviet/settings.json"))
+    );
+    assert_eq!(path(None, None), None);
+}
+
+#[test]
+fn settings_write_creates_directories_and_reads_back() {
+    let dir = std::env::temp_dir().join(format!("uviet-test-{}", std::process::id()));
+    let path = dir.join("nested/settings.json");
+    let settings = Settings {
+        input_method: Method::Vni,
+        ..Settings::default()
+    };
+    settings.write_to(&path).unwrap();
+    let read = Settings::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(read, settings);
+    assert!(
+        !path.with_extension("json.tmp").exists(),
+        "no temp file left behind"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -299,15 +372,10 @@ fn chords_commit_as_shown_and_pass() {
 
 #[test]
 fn unhandled_keys_finish_and_pass() {
-    // '\t' and '\u{F702}' cover how event.rs classifies Tab and arrow
-    // keys after the keycode table was dropped: control characters and
-    // function-key characters arrive as plain Char keys.
-    for key in [
-        Key::Other,
-        Key::Char('é'),
-        Key::Char('\t'),
-        Key::Char('\u{F702}'),
-    ] {
+    // Other covers keys without a character; control and non-ASCII
+    // characters (e.g. arrow keys' function-key characters) arrive as
+    // plain Char keys.
+    for key in [Key::Other, Key::Char('\t'), Key::Char('\u{F702}')] {
         let mut s = Session::new(Config::default());
         let mut screen = Screen::new();
         screen.type_text(&mut s, "vie");
@@ -320,5 +388,207 @@ fn unhandled_keys_finish_and_pass() {
             "{key:?}"
         );
         assert!(!s.is_composing(), "{key:?}");
+    }
+}
+
+#[test]
+fn reverse_keystrokes_are_canonical() {
+    let telex = [
+        ("làm", "lamf"),
+        ("lãm", "lamx"),
+        ("việt", "vieetj"),
+        ("tiếng", "tieengs"),
+        ("được", "dduowcj"),
+        ("người", "nguowif"),
+        ("ăn", "awn"),
+        ("mưa", "muwa"),
+        ("LÀM", "LAMf"),
+        ("ĐƯỢC", "DdUOwCj"),
+        ("TIẾNG", "TIEeNGs"),
+        ("MƯA", "MUwA"),
+        ("ĂN", "AwN"),
+    ];
+    for (word, expected) in telex {
+        for (method, name) in [
+            (InputMethod::Telex, "telex"),
+            (InputMethod::SimpleTelex, "simple telex"),
+        ] {
+            assert_eq!(
+                keystrokes(word, method).as_deref(),
+                Some(expected),
+                "{name} {word}"
+            );
+        }
+    }
+    let vni = [
+        ("làm", "lam2"),
+        ("lãm", "lam4"),
+        ("việt", "vie6t5"),
+        ("tiếng", "tie6ng1"),
+        ("được", "d9uo7c5"),
+        ("người", "nguo7i2"),
+        ("ăn", "a8n"),
+        ("mưa", "mu7a"),
+        ("LÀM", "LAM2"),
+        ("ĐƯỢC", "D9UO7C5"),
+        ("TIẾNG", "TIE6NG1"),
+        ("MƯA", "MU7A"),
+        ("ĂN", "A8N"),
+    ];
+    for (word, expected) in vni {
+        assert_eq!(
+            keystrokes(word, InputMethod::Vni).as_deref(),
+            Some(expected),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn seed_round_trips_visible_words() {
+    let words = [
+        "làm", "tiếng", "được", "người", "ăn", "mưa", "ĐƯỢC", "TIẾNG",
+    ];
+    for (method, name) in [
+        (InputMethod::Telex, "telex"),
+        (InputMethod::SimpleTelex, "simple telex"),
+        (InputMethod::Vni, "vni"),
+    ] {
+        for word in words {
+            let mut session = Session::new(config(method));
+            assert!(session.seed(word), "{name} {word}");
+            assert!(session.is_composing(), "{name} {word}");
+            let outcome = session.handle(KeyEvent::new(Key::Other));
+            assert_eq!(
+                outcome.edits,
+                vec![Edit::CommitText(word.to_string())],
+                "{name} {word}"
+            );
+        }
+    }
+}
+
+#[test]
+fn seed_then_typing_edits_the_seeded_word() {
+    for (method, word, key, expected) in [
+        (InputMethod::Telex, "lam", Key::Char('f'), "làm"),
+        (InputMethod::Telex, "lãm", Key::Char('f'), "làm"),
+        (InputMethod::Telex, "la", Key::Char('n'), "lan"),
+        (InputMethod::Telex, "la", Key::Backspace, "l"),
+        (InputMethod::Vni, "lãm", Key::Char('2'), "làm"),
+        // The adapter seeds only the prefix ending at the caret; `x`
+        // tones "hu" itself and leaves "yền" outside.
+        (InputMethod::Telex, "hu", Key::Char('x'), "hũ"),
+    ] {
+        let mut session = seeded(config(method), word);
+        assert_edit(
+            &session.handle(KeyEvent::new(key)),
+            Edit::SetComposition(expected.to_string()),
+        );
+    }
+}
+
+#[test]
+fn seed_accepts_either_tone_position() {
+    use crate::seed::same_spelling_with_tone_moved;
+
+    let modern = Config {
+        modern_orthography: true,
+        ..Config::default()
+    };
+    let vni_modern = Config {
+        method: InputMethod::Vni,
+        modern_orthography: true,
+        ..Config::default()
+    };
+    // Cross-convention seed; the next key re-renders in the configured way.
+    for (config, word, key, expected) in [
+        (modern, "hòa", Key::Char('s'), "hoá"),
+        (Config::default(), "hoà", Key::Char('s'), "hóa"),
+        (vni_modern, "hòa", Key::Char('1'), "hoá"),
+    ] {
+        let mut session = seeded(config, word);
+        assert_edit(
+            &session.handle(KeyEvent::new(key)),
+            Edit::SetComposition(expected.to_string()),
+        );
+    }
+
+    assert!(same_spelling_with_tone_moved("hòa", "hoà"));
+    assert!(!same_spelling_with_tone_moved("hòa", "hỏa"));
+}
+
+#[test]
+fn invalid_key_on_a_seeded_word_starts_a_new_composition() {
+    for (word, key, expected) in [
+        (
+            "Việt",
+            Key::Char('x'),
+            vec![
+                Edit::CommitText("Việt".to_string()),
+                Edit::SetComposition("x".to_string()),
+            ],
+        ),
+        (
+            "được",
+            Key::Char('x'),
+            vec![
+                Edit::CommitText("được".to_string()),
+                Edit::SetComposition("x".to_string()),
+            ],
+        ),
+        // A valid edit and a modifier cancel stay in the seeded composition.
+        (
+            "Việt",
+            Key::Char('s'),
+            vec![Edit::SetComposition("Viết".to_string())],
+        ),
+        (
+            "ă",
+            Key::Char('w'),
+            vec![Edit::SetComposition("aw".to_string())],
+        ),
+    ] {
+        let mut session = seeded(Config::default(), word);
+        assert_eq!(session.handle(KeyEvent::new(key)).edits, expected);
+    }
+
+    // The commit carries the engine's render; the direct renderer keeps
+    // the document's spelling because a composition follows.
+    let mut session = Session::new(Config {
+        modern_orthography: true,
+        ..Config::default()
+    });
+    assert!(session.seed("hòa"));
+    assert_eq!(
+        session.handle(KeyEvent::char('h')).edits,
+        vec![
+            Edit::CommitText("hoà".to_string()),
+            Edit::SetComposition("h".to_string()),
+        ]
+    );
+
+    // A word typed in this session still restores its raw keys.
+    let mut session = Session::new(Config::default());
+    for ch in "Vieetj".chars() {
+        session.handle(KeyEvent::char(ch));
+    }
+    assert_edit(
+        &session.handle(KeyEvent::char('x')),
+        Edit::SetComposition("Vieetjx".to_string()),
+    );
+}
+
+#[test]
+fn seed_rejects_text_it_cannot_replay() {
+    for text in ["", "việt!", "hello world", "vie\u{0323}\u{0302}t", "😀"] {
+        let mut session = Session::new(Config::default());
+        assert!(!session.seed(text), "{text:?}");
+        assert!(!session.is_composing(), "{text:?}");
+        assert_eq!(
+            session.handle(KeyEvent::char('a')).edits,
+            vec![Edit::SetComposition("a".to_string())],
+            "a failed seed leaves the session usable: {text:?}"
+        );
     }
 }

@@ -15,14 +15,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Task {
-    /// Assemble UViet.app under target/bundle.
+    /// Assemble UVietIM.app and UViet.app (embedding it) under target/bundle.
     Bundle {
         #[arg(long)]
         release: bool,
     },
-    /// Bundle, then replace and register the input method in ~/Library/Input Methods.
+    /// Package UViet.app as a DMG under target/bundle.
+    Dmg {
+        #[arg(long)]
+        release: bool,
+    },
+    /// Copy UViet.app to ~/Applications and run its install mode.
     Install,
-    /// Stop the input method and remove the installed bundle.
+    /// Run the app's uninstall mode, then remove it from ~/Applications.
     Uninstall,
     /// Generate the app and menu bar icons from assets/icon/uviet-mark.svg.
     Icons,
@@ -34,6 +39,7 @@ fn main() -> Result<()> {
     sh.change_dir(root());
     match cli.task {
         Task::Bundle { release } => bundle(&sh, release).map(drop),
+        Task::Dmg { release } => dmg(&sh, release),
         Task::Install => install(&sh),
         Task::Uninstall => uninstall(&sh),
         Task::Icons => icons(&sh),
@@ -47,26 +53,33 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-const TEMPLATE: &str = "platform/macos/Info.plist";
+const TEMPLATE: &str = "platform/macos/UVietIM-Info.plist";
+const APP_TEMPLATE: &str = "platform/macos/UViet-Info.plist";
 
 fn executable_name(sh: &Shell) -> Result<String> {
     Ok(cmd!(sh, "plutil -extract CFBundleExecutable raw -o - {TEMPLATE}").read()?)
 }
 
-fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
-    // Only the input method, so the UI's dependencies can't unify features into it.
+fn crate_version(sh: &Shell, package: &str) -> Result<String> {
+    let pkgid = cmd!(sh, "cargo pkgid -p {package}").read()?;
+    pkgid
+        .rsplit(['#', '@'])
+        .next()
+        .context("parsing cargo pkgid")
+        .map(str::to_owned)
+}
+
+fn bundle_input_method(sh: &Shell, release: bool) -> Result<PathBuf> {
     let profile = if release { "release" } else { "debug" };
     let release_flag = release.then_some("--release");
     cmd!(sh, "cargo build -p uviet-macos --locked {release_flag...}").run()?;
 
     let executable = executable_name(sh)?;
-    let pkgid = cmd!(sh, "cargo pkgid -p uviet-macos").read()?;
-    let version = pkgid
-        .rsplit(['#', '@'])
-        .next()
-        .context("parsing cargo pkgid")?;
+    let version = crate_version(sh, "uviet-macos")?;
 
-    let app = root().join(format!("target/bundle/{executable}.app"));
+    // The bundle directory is UVietIM.app; the binary and the bundle
+    // identifier keep their names.
+    let app = root().join("target/bundle/UVietIM.app");
     let contents = app.join("Contents");
     sh.remove_path(&app)?;
     sh.copy_file(
@@ -74,7 +87,7 @@ fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
         sh.create_dir(contents.join("MacOS"))?,
     )?;
     let resources = sh.create_dir(contents.join("Resources"))?;
-    for icon in ["AppIcon.icns", "menubar-vi.tiff"] {
+    for icon in ["AppIcon.icns", "menubar-vi.tiff", "menubar-en.tiff"] {
         sh.copy_file(root().join("assets/icon").join(icon), &resources)?;
     }
 
@@ -90,83 +103,88 @@ fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
     Ok(app)
 }
 
-fn installed_app(sh: &Shell) -> Result<PathBuf> {
-    let home = std::env::home_dir().context("no home directory")?;
-    let name = executable_name(sh)?;
-    Ok(home
-        .join("Library/Input Methods")
-        .join(format!("{name}.app")))
+/// Bundle the input method, then assemble `UViet.app` embedding it under
+/// `Contents/InputMethods` — the location the app installs it from.
+fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
+    let input_method = bundle_input_method(sh, release)?;
+
+    let profile = if release { "release" } else { "debug" };
+    let release_flag = release.then_some("--release");
+    cmd!(sh, "cargo build -p uviet-ui --locked {release_flag...}").run()?;
+    let version = crate_version(sh, "uviet-ui")?;
+
+    let app = root().join("target/bundle/UViet.app");
+    let contents = app.join("Contents");
+    sh.remove_path(&app)?;
+    sh.copy_file(
+        root().join(format!("target/{profile}/UViet")),
+        sh.create_dir(contents.join("MacOS"))?,
+    )?;
+    let resources = sh.create_dir(contents.join("Resources"))?;
+    sh.copy_file(root().join("assets/icon/AppIcon.icns"), &resources)?;
+
+    let embedded = contents.join("InputMethods/UVietIM.app");
+    cmd!(sh, "ditto {input_method} {embedded}").run()?;
+
+    let plist = contents.join("Info.plist");
+    sh.copy_file(APP_TEMPLATE, &plist)?;
+    for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+        cmd!(sh, "plutil -replace {key} -string {version} {plist}")
+            .quiet()
+            .run()?;
+    }
+    cmd!(sh, "codesign --force --sign - {app}").quiet().run()?;
+    println!("bundled {}", app.display());
+    Ok(app)
 }
 
-/// A running instance keeps serving the old bundle until it exits.
-fn stop_running_instance(sh: &Shell, installed: &Path) -> Result<()> {
-    let binary = installed.join("Contents/MacOS");
-    cmd!(sh, "pkill -f {binary}")
-        .quiet()
-        .ignore_status()
-        .run()?;
+/// Package `UViet.app` as a disk image.
+fn dmg(sh: &Shell, release: bool) -> Result<()> {
+    let app = bundle(sh, release)?;
+    let version = crate_version(sh, "uviet-ui")?;
+    let image = root().join(format!("target/bundle/UViet-{version}.dmg"));
+    cmd!(
+        sh,
+        "hdiutil create -volname UViet -srcfolder {app} -ov -format UDZO {image}"
+    )
+    .run()?;
+    println!("packaged {}", image.display());
     Ok(())
+}
+
+fn installed_app(_sh: &Shell) -> Result<PathBuf> {
+    let home = std::env::home_dir().context("no home directory")?;
+    Ok(home.join("Applications/UViet.app"))
 }
 
 fn install(sh: &Shell) -> Result<()> {
     let app = bundle(sh, false)?;
     let installed = installed_app(sh)?;
-    stop_running_instance(sh, &installed)?;
     sh.remove_path(&installed)?;
     cmd!(sh, "ditto {app} {installed}").run()?;
-    register_input_source(&installed)?;
+    // The app owns every install step; this runs its headless mode.
+    cmd!(sh, "{installed}/Contents/MacOS/UViet --install").run()?;
     println!("installed {}", installed.display());
-    println!(
-        "enable it in System Settings > Keyboard > Input Sources > Edit > + (Vietnamese > UViet), or log out and back in to refresh the list"
-    );
     Ok(())
 }
 
 fn uninstall(sh: &Shell) -> Result<()> {
     let installed = installed_app(sh)?;
-    stop_running_instance(sh, &installed)?;
-    sh.remove_path(&installed)?;
-    println!("removed {}", installed.display());
-    Ok(())
-}
-
-/// Registering lists a new or moved bundle in System Settings without
-/// logging out. No command-line tool does this; the CFURL is built with a
-/// two-function CoreFoundation extern rather than a new dependency.
-fn register_input_source(app: &Path) -> Result<()> {
-    use std::ffi::c_void;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFURLCreateFromFileSystemRepresentation(
-            allocator: *const c_void,
-            path: *const u8,
-            length: isize,
-            is_directory: bool,
-        ) -> *const c_void;
-        fn CFRelease(cf: *const c_void);
+    if installed.exists() {
+        cmd!(sh, "{installed}/Contents/MacOS/UViet --uninstall").run()?;
+        sh.remove_path(&installed)?;
+        println!("removed {}", installed.display());
+    } else {
+        // Still uninstall the input method when only it is present.
+        cmd!(sh, "pkill -f UVietIM.app/Contents/MacOS/UViet")
+            .quiet()
+            .ignore_status()
+            .run()?;
+        let home = std::env::home_dir().context("no home directory")?;
+        let input_method = home.join("Library/Input Methods/UVietIM.app");
+        sh.remove_path(&input_method)?;
+        println!("removed {}", input_method.display());
     }
-    #[link(name = "Carbon", kind = "framework")]
-    unsafe extern "C" {
-        fn TISRegisterInputSource(location: *const c_void) -> i32;
-    }
-
-    let bytes = app.as_os_str().as_encoded_bytes();
-    // SAFETY: `bytes` outlives the call, and its length is passed alongside it.
-    let url = unsafe {
-        CFURLCreateFromFileSystemRepresentation(
-            std::ptr::null(),
-            bytes.as_ptr(),
-            bytes.len() as isize,
-            true,
-        )
-    };
-    anyhow::ensure!(!url.is_null(), "creating a URL for {}", app.display());
-    // SAFETY: `url` is a valid CFURL created above.
-    let status = unsafe { TISRegisterInputSource(url) };
-    // SAFETY: releases the single reference created above.
-    unsafe { CFRelease(url) };
-    anyhow::ensure!(status == 0, "TISRegisterInputSource failed: {status}");
     Ok(())
 }
 
@@ -197,7 +215,6 @@ struct Mark {
     /// alone doesn't pull the letter off-center.
     center: (f32, f32),
     letter_center_x: f32,
-    width: f32,
     height: f32,
 }
 
@@ -246,56 +263,106 @@ impl Mark {
                 mid(mid(top, bottom), letter_center.1),
             ),
             letter_center_x: letter_center.0,
-            width: right - left,
             height: bottom - top,
         })
     }
 
-    /// The .icns master: the glyph at 60% of the 824 px tile on Apple's 1024 px grid.
+    /// The .icns master: the tile on Apple's 1024 px grid.
     fn app_icon(&self) -> String {
-        let place = place(512.0, 512.0, 0.6 * 824.0 / self.height, self.center);
+        let (tile, inset) = (824.0, 100.0);
+        let place = place(512.0, 512.0, GLYPH_SHARE * tile / self.height, self.center);
         svg(
             1024,
             "App icon",
             &format!(
-                r##"  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="{CREAM}"/>
+                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="{CREAM}"/>
   <g transform="{place}">
     <path d="{}" fill="{}"/>
     <path d="{}" fill="{}"/>
   </g>"##,
-                self.horn, self.horn_fill, self.letter, self.letter_fill
+                num(CORNER * tile),
+                self.horn,
+                self.horn_fill,
+                self.letter,
+                self.letter_fill
             ),
         )
     }
 
-    /// A template image filling the 16 pt box. The English icon drops the horn.
-    fn menu_icon(&self, horn: bool) -> String {
-        let scale = 15.0 / self.width;
-        let (center, d) = if horn {
-            (self.center, format!("{} {}", self.horn, self.letter))
-        } else {
-            ((self.letter_center_x, self.center.1), self.letter.clone())
-        };
-        // A 0.3 pt outline keeps Charm's hairlines above a pixel at 16 pt.
-        let stroke = format!("{:.1}", 0.3 / scale);
+    /// Vietnamese: the app icon as a template image, the glyph knocked out
+    /// of a filled tile. The fill, not the 3 px horn, tells the languages
+    /// apart at 16 pt.
+    fn menu_vi(&self) -> String {
+        let (tile, inset) = (MENU_TILE, (16.0 - MENU_TILE) / 2.0);
+        let scale = GLYPH_SHARE * tile / self.height;
         svg(
             16,
             "Menu bar template image",
             &format!(
-                r##"  <g transform="{}">
-    <path d="{d}" fill="#000000" stroke="#000000" stroke-width="{stroke}" stroke-linejoin="round"/>
-  </g>"##,
-                place(8.0, 8.0, scale, center)
+                r##"  <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+    <rect width="16" height="16" fill="#ffffff"/>
+{}
+  </mask>
+  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="#000000" mask="url(#glyph)"/>"##,
+                hairline_glyph(
+                    &format!("{} {}", self.horn, self.letter),
+                    scale,
+                    self.center,
+                    "    "
+                ),
+                num(CORNER * tile)
+            ),
+        )
+    }
+
+    /// English: the letter without the horn in an outlined tile of the same
+    /// outer size, so only the fill changes between the languages.
+    fn menu_en(&self) -> String {
+        let line = 1.0;
+        // The outline is centered on the path, so pull it in by half its width.
+        let (tile, inset) = (MENU_TILE - line, (16.0 - MENU_TILE + line) / 2.0);
+        let scale = GLYPH_SHARE * MENU_TILE / self.height;
+        let center = (self.letter_center_x, self.center.1);
+        svg(
+            16,
+            "Menu bar template image",
+            &format!(
+                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="none" stroke="#000000" stroke-width="{line}"/>
+{}"##,
+                num(CORNER * MENU_TILE - line / 2.0),
+                hairline_glyph(&self.letter, scale, center, "  ")
             ),
         )
     }
 }
 
+/// The menu bar tile's side.
+const MENU_TILE: f32 = 16.0;
+
+/// The glyph's share of its tile's height, in the app icon and the menu bar.
+const GLYPH_SHARE: f32 = 0.6;
+/// The tile's corner radius as a share of its side, from Apple's icon grid.
+const CORNER: f32 = 185.4 / 824.0;
+
+/// A black glyph at menu bar size. A 0.3 pt outline keeps Charm's hairlines
+/// above a pixel at 16 pt.
+fn hairline_glyph(d: &str, scale: f32, center: (f32, f32), indent: &str) -> String {
+    format!(
+        r##"{indent}<g transform="{}">
+{indent}  <path d="{d}" fill="#000000" stroke="#000000" stroke-width="{:.1}" stroke-linejoin="round"/>
+{indent}</g>"##,
+        place(8.0, 8.0, scale, center),
+        0.3 / scale
+    )
+}
+
+/// A number with up to four decimals and no trailing zeros.
+fn num(n: f32) -> String {
+    let s = format!("{n:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 fn place(x: f32, y: f32, scale: f32, (cx, cy): (f32, f32)) -> String {
-    let num = |n: f32| {
-        let s = format!("{n:.4}");
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
-    };
     format!(
         "translate({} {}) scale({} {}) translate({} {})",
         num(x),
@@ -339,8 +406,10 @@ fn icons(sh: &Shell) -> Result<()> {
         .run()?;
     println!("wrote uviet.svg, {}", icns.display());
 
-    for (name, horn) in [("menubar-vi", true), ("menubar-en", false)] {
-        let glyph_svg = mark.menu_icon(horn);
+    for (name, glyph_svg) in [
+        ("menubar-vi", mark.menu_vi()),
+        ("menubar-en", mark.menu_en()),
+    ] {
         sh.write_file(dir.join(format!("{name}.svg")), &glyph_svg)?;
         let glyph = parse_svg(&glyph_svg)?;
         let mut tiffs = Vec::new();

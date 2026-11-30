@@ -37,6 +37,9 @@ const MAX_BACKSPACE_DRAIN: usize = MAX_WORD_LEN;
 /// One client's composition session.
 pub struct Session {
     engine: UltraFastViEngine,
+    /// The current composition was primed from text already in the client,
+    /// so its raw keys are ours rather than the user's.
+    seeded: bool,
 }
 
 impl Session {
@@ -48,14 +51,52 @@ impl Session {
         engine.set_modern_orthography(config.modern_orthography);
         engine.set_relaxed_coda(config.relaxed_coda);
         engine.set_english_override(config.english_override);
-        // Committed text is immutable in this host: never rewrite words
-        // the session has already released to the client.
+        // The engine never rewrites earlier words on its own; the input
+        // method re-enters one only by seeding it.
         engine.set_cross_word_rewrite(false);
-        Self { engine }
+        Self {
+            engine,
+            seeded: false,
+        }
     }
 
     pub fn is_composing(&self) -> bool {
         self.engine.is_composing_diff()
+    }
+
+    /// Prime the session with text that is already in the client: replay
+    /// its canonical keystrokes and require the engine to render that text,
+    /// or the same spelling with its tone on another vowel. Returns false
+    /// and leaves the session empty when the text cannot be replayed, so a
+    /// seed never half-applies.
+    pub fn seed(&mut self, text: &str) -> bool {
+        self.engine.reset_diff();
+        self.seeded = false;
+        let Some(keys) = crate::seed::keystrokes(text, self.engine.input_method()) else {
+            return false;
+        };
+        for ch in keys.chars() {
+            self.engine.feed_diff(ch);
+        }
+        let rendered = self.engine.current_output_diff();
+        if !self.is_composing()
+            || (&*rendered != text && !crate::seed::same_spelling_with_tone_moved(&rendered, text))
+        {
+            self.engine.reset_diff();
+            return false;
+        }
+        self.seeded = true;
+        true
+    }
+
+    /// Whether the engine is currently showing its literal keystrokes
+    /// instead of a Vietnamese render.
+    fn shows_raw_keys(&self) -> bool {
+        self.is_composing()
+            && raw_passthrough(
+                &self.engine.word_raw_string(),
+                &self.engine.current_output_diff(),
+            )
     }
 
     /// Commit the shown composition exactly as rendered, then reset. Used
@@ -68,6 +109,7 @@ impl Session {
             edits.push(Edit::CommitText(shown));
         }
         self.engine.reset_diff();
+        self.seeded = false;
         Outcome {
             edits,
             disposition: Disposition::Pass,
@@ -79,6 +121,7 @@ impl Session {
     /// range the client altered behind the session's back).
     pub fn reset(&mut self) {
         self.engine.reset_diff();
+        self.seeded = false;
     }
 
     pub fn handle(&mut self, key: KeyEvent) -> Outcome {
@@ -86,13 +129,28 @@ impl Session {
         if key.chord {
             return self.finish();
         }
-        match key.key {
+        let seeded_char = self.seeded && matches!(key.key, Key::Char(_));
+        let before_raw = seeded_char && self.shows_raw_keys();
+        let seeded_word = (seeded_char && !before_raw).then(|| self.shown());
+        let outcome = match key.key {
             Key::Char(ch) => self.handle_char(ch),
             Key::Backspace => self.handle_backspace(),
             Key::Escape => self.handle_escape(),
             Key::Return => self.handle_return(),
             Key::Other => self.finish(),
+        };
+        if let Some(word) = seeded_word
+            && self.shows_raw_keys()
+        {
+            // The engine fell back to its raw keys: commit the seeded word
+            // and start a new composition with this key.
+            self.reset();
+            return start_composition(word, self.handle(key));
         }
+        if !self.is_composing() {
+            self.seeded = false;
+        }
+        outcome
     }
 
     fn shown(&self) -> String {
@@ -212,4 +270,40 @@ impl Session {
             disposition: Disposition::Pass,
         }
     }
+}
+
+/// Commit the seeded word, then show the replay's new composition.
+fn start_composition(word: String, mut outcome: Outcome) -> Outcome {
+    let mut edits = Vec::with_capacity(outcome.edits.len() + 1);
+    edits.push(Edit::CommitText(word));
+    edits.append(&mut outcome.edits);
+    Outcome {
+        edits,
+        disposition: outcome.disposition,
+    }
+}
+
+/// Mirrors uvie's private raw-passthrough check: the shown text is the raw
+/// keystrokes, with `dd` allowed to appear as `đ`.
+fn raw_passthrough(raw: &str, shown: &str) -> bool {
+    let mut raw = raw.chars().peekable();
+    let mut shown = shown.chars();
+    while let Some(ch) = raw.next() {
+        if ch.eq_ignore_ascii_case(&'d')
+            && raw
+                .peek()
+                .is_some_and(|next| next.eq_ignore_ascii_case(&'d'))
+        {
+            raw.next();
+            match shown.next() {
+                Some('đ') | Some('Đ') => continue,
+                _ => return false,
+            }
+        }
+        match shown.next() {
+            Some(shown) if shown == ch => {}
+            _ => return false,
+        }
+    }
+    shown.next().is_none()
 }

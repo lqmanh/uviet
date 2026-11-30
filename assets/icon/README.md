@@ -11,7 +11,7 @@ The glyph is ư from [Charm](https://github.com/google/fonts/tree/main/ofl/charm
 - The horn is drawn under the letter, so the stroke cuts off its root.
 - Flat shapes only: Liquid Glass adds highlights and depth itself.
 - The glyph is centered between its full bounds and the letter's bounds, because the horn alone would otherwise pull the letter off-center.
-- Menu icons are template images (black on transparent, with `TISIconIsTemplate` set) so macOS can tint them. Their hairlines are thickened to hold up at 16 pt. The English icon drops the horn.
+- Menu icons are template images (black on transparent, with `TISIconIsTemplate` set) so macOS can tint them. Their hairlines are thickened to hold up at 16 pt. Vietnamese is the app icon's tile with the glyph knocked out, and English is the letter without the horn in an outlined tile.
 
 ## Palette
 

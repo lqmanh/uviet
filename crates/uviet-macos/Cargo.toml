@@ -15,7 +15,22 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     "NSAttributedString",
+    "block2",
+    "NSButton",
+    "NSCell",
+    "NSControl",
     "NSEvent",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWorkspace",
+    "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3.2", features = [
     "NSAttributedString",
@@ -24,7 +39,9 @@ objc2-foundation = { version = "0.3.2", features = [
     "NSObjCRuntime",
     "NSRange",
     "NSString",
+    "NSURL",
     "NSValue",
+    "objc2-core-foundation",
 ] }
 objc2-input-method-kit = "0.3.2"
 

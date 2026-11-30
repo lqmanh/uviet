@@ -1,11 +1,13 @@
-//! UViet core: host-neutral composition sessions and the shared
-//! domain/configuration types.
+//! UViet core: host-neutral composition sessions, the shared
+//! domain/configuration types, and the settings schema.
 
 #![forbid(unsafe_code)]
 
 mod key;
 mod outcome;
+mod seed;
 mod session;
+mod settings;
 
 #[cfg(test)]
 mod tests;
@@ -13,4 +15,5 @@ mod tests;
 pub use crate::key::{Key, KeyEvent};
 pub use crate::outcome::{Disposition, Edit, Outcome};
 pub use crate::session::{Config, Session};
+pub use crate::settings::{Method, Settings, SettingsError, ToggleShortcut};
 pub use uvie::InputMethod;

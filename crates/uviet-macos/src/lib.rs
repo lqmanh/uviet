@@ -6,6 +6,7 @@
 mod client;
 mod controller;
 mod event;
+pub mod menubar;
 
 pub use controller::UVietInputController;
 
@@ -16,7 +17,7 @@ mod tests {
 
     const TEMPLATE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../platform/macos/Info.plist"
+        "/../../platform/macos/UVietIM-Info.plist"
     );
 
     #[test]

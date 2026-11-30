@@ -34,6 +34,11 @@ fn main() {
     // `run` only returns when the process is torn down; keep the server
     // alive for the whole lifetime.
     let _server = server;
+
+    // This process is always running, so it draws the menu bar language
+    // icon.
+    uviet_macos::menubar::setup(mtm);
+
     app.run();
 }
 

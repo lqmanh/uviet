@@ -1,35 +1,111 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, define_class, msg_send};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
-use objc2_foundation::NSUInteger;
+use objc2_foundation::{NSRange, NSUInteger};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
-use uviet_core::{Config, Disposition, Edit, Outcome, Session};
+use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
-use crate::client::apply_edits;
+use crate::client::{
+    apply_edits, caret_after_insert, not_found_range, read_prefix, replace_range, selected_range,
+};
 use crate::event::{map_event, toggle_chord};
-
-/// The daily-driver combo until slice 3's settings transport: Telex with
-/// modern orthography and the English dictionary override.
-fn config() -> Config {
-    Config {
-        modern_orthography: true,
-        ..Config::default()
-    }
-}
 
 /// The language is global, shared by every client: English passes every
 /// key through, Vietnamese composes. Per-app memory replaces it in slice 4.
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn is_english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_english(on: bool) {
+    ENGLISH.store(on, Ordering::Relaxed);
+    crate::menubar::refresh();
+}
+
+/// The settings file's modification time, or None while it is missing.
+fn settings_mtime() -> Option<SystemTime> {
+    Settings::path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok())
+}
+
+thread_local! {
+    /// The last valid settings and the mtime they were read from, shared by
+    /// every controller: IMK runs them all on the main thread.
+    static SETTINGS: Cell<Option<(Settings, Option<SystemTime>)>> = const { Cell::new(None) };
+}
+
+/// The last valid settings, re-read when the file has changed. An invalid
+/// file keeps them (or the defaults before any valid read) and is retried
+/// next time, since its mtime isn't cached.
+fn current_settings() -> Settings {
+    SETTINGS.with(|cache| {
+        let mtime = settings_mtime();
+        let cached = cache.get();
+        if let Some((settings, _)) = cached.filter(|(_, read_at)| *read_at == mtime) {
+            return settings;
+        }
+        match Settings::read() {
+            Ok(settings) => {
+                cache.set(Some((settings, mtime)));
+                settings
+            }
+            Err(_) => {
+                eprintln!("UViet: settings unreadable, keeping the last valid settings");
+                cached.map_or_else(Settings::default, |(settings, _)| settings)
+            }
+        }
+    })
+}
+
+/// The text this controller wrote directly and the caret it expects after
+/// that text. `None` means no direct composition is being tracked.
+struct DirectState {
+    prefix: String,
+    caret: NSUInteger,
+}
+
+fn utf16_len(text: &str) -> NSUInteger {
+    text.encode_utf16().count()
+}
+
+fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) {
+    let length = utf16_len(&state.prefix);
+    if length == 0 {
+        // Nothing is tracked before the caret. Insert at the client's own
+        // caret, which can differ from the reported one, then read it back.
+        let inserted = utf16_len(text);
+        let fallback = state.caret + inserted;
+        replace_range(client, not_found_range(), text);
+        state.caret = caret_after_insert(client, inserted, fallback);
+    } else {
+        let start = state.caret - length;
+        replace_range(client, NSRange::new(start, length), text);
+        state.caret = start + utf16_len(text);
+    }
+    state.prefix = text.to_string();
+}
+
+/// Whether this key starts a fresh word: a selection always does, and a
+/// caret that moved invalidates the tracked composition.
+fn needs_seed(state: Option<&DirectState>, range: NSRange) -> bool {
+    range.length != 0 || state.is_none_or(|state| state.caret != range.location)
+}
+
 pub struct Ivars {
     session: RefCell<Session>,
     /// Both chord modifiers are held and no key has intervened since.
     chord_armed: Cell<bool>,
+    /// The settings this controller's session was built from.
+    settings: Cell<Settings>,
+    direct: RefCell<Option<DirectState>>,
 }
 
 define_class!(
@@ -55,9 +131,12 @@ define_class!(
             delegate: Option<&AnyObject>,
             input_client: Option<&AnyObject>,
         ) -> Option<Retained<Self>> {
+            let settings = current_settings();
             let this = this.set_ivars(Ivars {
-                session: RefCell::new(Session::new(config())),
+                session: RefCell::new(Session::new(settings.to_config())),
                 chord_armed: Cell::new(false),
+                settings: Cell::new(settings),
+                direct: RefCell::new(None),
             });
             // SAFETY: the superclass initializer is invoked on a fully
             // allocated instance with the arguments InputMethodKit passed.
@@ -87,6 +166,17 @@ define_class!(
                 (Some(event), Some(client)) => self.handle_any(event, client),
                 _ => false,
             }
+        }
+
+        #[unsafe(method(activateServer:))]
+        fn activate_server(&self, sender: Option<&AnyObject>) {
+            // Activation is a session boundary: commit anything a previous
+            // context left behind, then forget tracked text.
+            self.finish_with_client(sender);
+            self.reload_settings();
+            // SAFETY: plain superclass call with the original arguments.
+            // The activation state machine stays InputMethodKit's own.
+            unsafe { msg_send![super(self), activateServer: sender] }
         }
 
         #[unsafe(method(commitComposition:))]
@@ -121,7 +211,7 @@ impl UVietInputController {
             NSEventType::LeftMouseDown => {
                 self.ivars().chord_armed.set(false);
                 // The caret is about to move somewhere the session cannot
-                // track: commit whatever is shown, then let the click land.
+                // track: end the composition, then let the click land.
                 self.finish_with_client(Some(client));
                 false
             }
@@ -131,24 +221,130 @@ impl UVietInputController {
 
     fn handle_key(&self, event: &NSEvent, client: &AnyObject) -> bool {
         self.guarded(Some(client), false, || {
-            let outcome = {
-                let mut session = self.ivars().session.borrow_mut();
-                if ENGLISH.load(Ordering::Relaxed) {
-                    session.finish()
-                } else {
-                    session.handle(map_event(event))
-                }
-            };
-            apply_edits(client, &outcome.edits);
-            outcome.disposition == Disposition::Consume
+            let key = map_event(event);
+            // English passes every key through; chords insert or delete
+            // text the engine never sees. Both end the composition instead
+            // of seeding it.
+            if is_english() || key.chord {
+                self.finish_session(Some(client));
+                return false;
+            }
+            // A composing session with no direct tracking is marked text.
+            let marked = self.ivars().direct.borrow().is_none()
+                && self.ivars().session.borrow().is_composing();
+            if marked {
+                self.handle_marked_key(client, key)
+            } else {
+                self.handle_direct_key(client, key)
+            }
         })
     }
 
-    /// Releasing Control+Shift alone flips the language, committing any
-    /// live composition first.
+    fn handle_marked_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
+        let outcome = self.ivars().session.borrow_mut().handle(key);
+        apply_edits(client, &outcome.edits);
+        outcome.disposition == Disposition::Consume
+    }
+
+    fn handle_direct_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
+        // With no live direct composition, these keys belong to the client.
+        // Seeding the word under the caret first would make Backspace edit
+        // that word and Escape rewrite it with canonical keys.
+        if self.ivars().direct.borrow().is_none() && matches!(key.key, Key::Escape | Key::Backspace)
+        {
+            self.ivars().session.borrow_mut().reset();
+            return false;
+        }
+        let Some(range) = selected_range(client) else {
+            return self.fall_back_to_marked(client, key);
+        };
+        if needs_seed(self.ivars().direct.borrow().as_ref(), range) {
+            // Typing over a selection starts a fresh word: the first insert
+            // replaces the selection at the client's own caret, so there is
+            // no text before it to seed.
+            let prefix = if range.length == 0 {
+                let Some(prefix) = read_prefix(client, range.location) else {
+                    return self.fall_back_to_marked(client, key);
+                };
+                prefix
+            } else {
+                String::new()
+            };
+            let seeded = {
+                let mut session = self.ivars().session.borrow_mut();
+                if prefix.is_empty() {
+                    session.reset();
+                    true
+                } else {
+                    session.seed(&prefix)
+                }
+            };
+            if !seeded {
+                return self.fall_back_to_marked(client, key);
+            }
+            self.ivars().direct.replace(Some(DirectState {
+                prefix,
+                caret: range.location,
+            }));
+        }
+
+        let outcome = self.ivars().session.borrow_mut().handle(key);
+        self.apply_direct(client, &outcome);
+        outcome.disposition == Disposition::Consume
+    }
+
+    /// Fall back to marked text for this composition. The next key tries
+    /// direct rendering again.
+    fn fall_back_to_marked(&self, client: &AnyObject, key: KeyEvent) -> bool {
+        self.ivars().direct.replace(None);
+        self.ivars().session.borrow_mut().reset();
+        self.handle_marked_key(client, key)
+    }
+
+    /// Render a direct-mode outcome. Only the outcome's final commit may
+    /// rewrite the tracked word and end tracking; a commit followed by more
+    /// edits leaves the word as it is.
+    fn apply_direct(&self, client: &AnyObject, outcome: &Outcome) {
+        let mut direct = self.ivars().direct.borrow_mut();
+        let Some(state) = direct.as_mut() else {
+            return;
+        };
+        for (index, edit) in outcome.edits.iter().enumerate() {
+            match edit {
+                Edit::SetComposition(text) => {
+                    if text != &state.prefix {
+                        replace_composition(client, state, text);
+                    }
+                }
+                Edit::CommitText(text) => {
+                    // The tracked word is already in the document, and its
+                    // spelling can differ from the engine's render (the
+                    // other tone placement). Keep it unless this is the
+                    // outcome's final commit.
+                    let already_in_document =
+                        index + 1 != outcome.edits.len() && !state.prefix.is_empty();
+                    if !already_in_document && text != &state.prefix {
+                        replace_composition(client, state, text);
+                    }
+                    state.prefix.clear();
+                }
+            }
+        }
+        let committed = matches!(outcome.edits.last(), Some(Edit::CommitText(_)));
+        if committed || outcome.disposition == Disposition::Pass {
+            *direct = None;
+        }
+    }
+
+    /// Releasing the configured chord alone flips the language, committing
+    /// any live composition first.
     fn handle_flags_changed(&self, event: &NSEvent, client: &AnyObject) {
         let armed = self.ivars().chord_armed.get();
-        let (armed, toggle) = toggle_chord(armed, event.modifierFlags());
+        let (armed, toggle) = toggle_chord(
+            self.ivars().settings.get().toggle_shortcut,
+            armed,
+            event.modifierFlags(),
+        );
         self.ivars().chord_armed.set(armed);
         if toggle {
             self.toggle_language(client);
@@ -158,29 +354,51 @@ impl UVietInputController {
     /// Commits the live composition as shown, so it never gets
     /// reinterpreted under the other language.
     fn toggle_language(&self, client: &AnyObject) {
-        ENGLISH.fetch_xor(true, Ordering::Relaxed);
+        set_english(!is_english());
         self.finish_with_client(Some(client));
     }
 
+    /// A client activating is a session boundary: rebuild the session when
+    /// the settings differ from the ones it was built from. Comparing per
+    /// controller, not per file change, lets every open app catch up.
+    fn reload_settings(&self) {
+        let settings = current_settings();
+        if self.ivars().settings.replace(settings) != settings {
+            self.ivars()
+                .session
+                .replace(Session::new(settings.to_config()));
+            self.ivars().direct.replace(None);
+        }
+    }
+
+    /// End the composition at a session boundary. Direct text is already
+    /// in the document, so only its tracking is dropped; marked text is
+    /// committed exactly as shown.
+    fn finish_session(&self, client: Option<&AnyObject>) {
+        let had_marked = self.ivars().direct.borrow().is_none();
+        let outcome = self.ivars().session.borrow_mut().finish();
+        self.ivars().direct.replace(None);
+        if had_marked && let Some(client) = client {
+            apply_edits(client, &outcome.edits);
+        }
+    }
+
     fn finish_with_client(&self, client: Option<&AnyObject>) {
-        self.guarded(client, (), || {
-            let outcome: Outcome = self.ivars().session.borrow_mut().finish();
-            if let Some(client) = client {
-                apply_edits(client, &outcome.edits);
-            }
-        });
+        self.guarded(client, (), || self.finish_session(client));
     }
 
     /// Every IMK entry point runs through this: a Rust panic must never
-    /// unwind into Objective-C. On panic the session is discarded, the
-    /// client's stale marked range is cleared best effort, and `default`
-    /// is returned (the key passes through, the session ends).
+    /// unwind into Objective-C. On panic the session is discarded, any
+    /// stale marked range is cleared best effort, and `default` is
+    /// returned (the key passes through, the session ends).
     fn guarded<T>(&self, client: Option<&AnyObject>, default: T, body: impl FnOnce() -> T) -> T {
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => value,
             Err(_) => {
+                let had_marked = self.ivars().direct.borrow().is_none();
                 self.ivars().session.borrow_mut().reset();
-                if let Some(client) = client {
+                self.ivars().direct.replace(None);
+                if had_marked && let Some(client) = client {
                     // The recovery itself stays guarded: without the
                     // clear, the marked range lingers until the next
                     // keystroke replaces it.
@@ -191,5 +409,26 @@ impl UVietInputController {
                 default
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DirectState, needs_seed};
+    use objc2_foundation::{NSRange, NSUInteger};
+
+    fn state(caret: NSUInteger) -> DirectState {
+        DirectState {
+            prefix: String::new(),
+            caret,
+        }
+    }
+
+    #[test]
+    fn a_selection_or_moved_caret_starts_a_fresh_word() {
+        assert!(needs_seed(None, NSRange::new(0, 0)));
+        assert!(!needs_seed(Some(&state(4)), NSRange::new(4, 0)));
+        assert!(needs_seed(Some(&state(4)), NSRange::new(5, 0)));
+        assert!(needs_seed(Some(&state(4)), NSRange::new(4, 2)));
     }
 }

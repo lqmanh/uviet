@@ -10,3 +10,12 @@ workspace = true
 [dependencies]
 uviet-core.workspace = true
 rune.workspace = true
+rune-kit.workspace = true
+rune-i18n.workspace = true
+
+[build-dependencies]
+rune-i18n = { workspace = true, features = ["codegen"] }
+
+[[bin]]
+name = "UViet"
+path = "src/main.rs"
