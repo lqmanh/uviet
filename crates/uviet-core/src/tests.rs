@@ -267,7 +267,7 @@ fn settings_default_is_the_daily_driver() {
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
     assert_eq!(settings.toggle_shortcut, ToggleShortcut::ControlShift);
     assert_eq!(settings.theme, Theme::System);
-    assert_eq!(settings.language, "en");
+    assert_eq!(settings.language, "vi");
     // The daily driver reaches the engine intact.
     let config = settings.to_config();
     assert!(config.method == InputMethod::Telex);
@@ -275,7 +275,7 @@ fn settings_default_is_the_daily_driver() {
     let raw = serde_json::to_string(&settings).unwrap();
     assert!(raw.contains("\"control+shift\""), "{raw}");
     assert!(raw.contains("\"system\""), "{raw}");
-    assert!(raw.contains("\"en\""), "{raw}");
+    assert!(raw.contains("\"vi\""), "{raw}");
 }
 
 #[test]
@@ -290,11 +290,11 @@ fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
     assert!(settings.modern_orthography && settings.english_override);
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
     assert_eq!(settings.theme, Theme::System);
-    assert_eq!(settings.language, "en");
+    assert_eq!(settings.language, "vi");
 
-    let explicit = Settings::parse(r#"{"theme":"dark","language":"vi"}"#).unwrap();
+    let explicit = Settings::parse(r#"{"theme":"dark","language":"en"}"#).unwrap();
     assert_eq!(explicit.theme, Theme::Dark);
-    assert_eq!(explicit.language, "vi");
+    assert_eq!(explicit.language, "en");
 }
 
 #[test]

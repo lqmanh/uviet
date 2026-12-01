@@ -4145,6 +4145,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uviet-i18n"
+version = "0.1.0"
+dependencies = [
+ "rune-i18n",
+ "serde_json",
+]
+
+[[package]]
 name = "uviet-macos"
 version = "0.1.0"
 dependencies = [
@@ -4153,6 +4161,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-input-method-kit",
  "uviet-core",
+ "uviet-i18n",
 ]
 
 [[package]]
@@ -4160,9 +4169,9 @@ name = "uviet-ui"
 version = "0.1.0"
 dependencies = [
  "rune",
- "rune-i18n",
  "rune-kit",
  "uviet-core",
+ "uviet-i18n",
 ]
 
 [[package]]

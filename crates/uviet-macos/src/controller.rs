@@ -397,11 +397,13 @@ impl UVietInputController {
         if *self.ivars().settings.borrow() == settings {
             return;
         }
+        uviet_i18n::set_language(&settings.language);
         self.ivars()
             .session
             .replace(Session::new(settings.to_config()));
         self.ivars().settings.replace(settings);
         self.ivars().direct.replace(None);
+        crate::menubar::refresh();
     }
 
     /// End the composition at a session boundary. Direct text is already

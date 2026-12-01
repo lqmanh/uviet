@@ -5,6 +5,7 @@ UViet keeps composition policy, operating-system integration and the app's UI ap
 ## Crates
 
 - `uviet-core`: composition sessions and the settings schema, built directly on `uvie`. It has no OS or UI dependencies, so it stays portable and testable.
+- `uviet-i18n`: the shared message catalogs, with no OS dependencies; it takes the language from the caller's settings. It uses `rune-i18n` for catalog lookup and code generation, not Rune's UI runtime.
 - `uviet-macos`: the InputMethodKit input method, `UVietIM.app`.
 - `uviet-ui`: the UViet app, built with Rune, for settings and installing the input method. It never handles live input.
 - `xtask`: build and packaging automation.
@@ -30,6 +31,6 @@ Dependencies point toward `uviet-core`, never away from it.
 - The session continues a word already in the document only when it can reproduce that word, so existing text is never rewritten into something the user didn't type.
 - A Rust panic never unwinds into Objective-C: the session resets and typing continues.
 - Settings changes apply only at session boundaries, so an active composition never switches rules mid-word.
-- Rune never enters the input-method process, which stays small and stable.
+- Rune's UI runtime never enters the input-method process, which stays small and stable; `uviet-i18n` uses only the standalone `rune-i18n` crate.
 - Typed content is never logged by default.
 - An alternative input path, if ever added, owns input exclusively for the clients it serves.

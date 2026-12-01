@@ -17,6 +17,7 @@ use objc2_app_kit::{
     NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{NSBundle, NSDistributedNotificationCenter, NSNotification, NSString};
+use uviet_i18n::{MENU_ENGLISH, MENU_OPEN, MENU_VIETNAMESE, tr};
 
 use crate::controller::{is_english, set_english};
 
@@ -35,6 +36,7 @@ struct Ivars {
     button: Retained<NSStatusBarButton>,
     vi_item: Retained<NSMenuItem>,
     en_item: Retained<NSMenuItem>,
+    open_item: Retained<NSMenuItem>,
     icon_vi: Retained<NSImage>,
     icon_en: Retained<NSImage>,
 }
@@ -90,6 +92,7 @@ impl MenuCommands {
         button: Retained<NSStatusBarButton>,
         vi_item: Retained<NSMenuItem>,
         en_item: Retained<NSMenuItem>,
+        open_item: Retained<NSMenuItem>,
         icon_vi: Retained<NSImage>,
         icon_en: Retained<NSImage>,
     ) -> Retained<Self> {
@@ -100,6 +103,7 @@ impl MenuCommands {
             button,
             vi_item,
             en_item,
+            open_item,
             icon_vi,
             icon_en,
         });
@@ -108,9 +112,17 @@ impl MenuCommands {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Point the icon and the menu checkmarks at the current language.
+    /// Point the icon and the menu checkmarks at the current language, and
+    /// the titles at the current catalog locale.
     fn refresh(&self) {
         let ivars = self.ivars();
+        ivars
+            .vi_item
+            .setTitle(&NSString::from_str(tr(MENU_VIETNAMESE)));
+        ivars
+            .en_item
+            .setTitle(&NSString::from_str(tr(MENU_ENGLISH)));
+        ivars.open_item.setTitle(&NSString::from_str(tr(MENU_OPEN)));
         let (icon, on, off) = if is_english() {
             (&ivars.icon_en, &ivars.en_item, &ivars.vi_item)
         } else {
@@ -156,16 +168,17 @@ pub fn setup(mtm: MainThreadMarker) {
     let button = item.button(mtm).expect("the status item has a button");
 
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("UViet"));
-    let vi_item = menu_item(mtm, &menu, "Vietnamese", sel!(selectVietnamese:));
-    let en_item = menu_item(mtm, &menu, "English", sel!(selectEnglish:));
+    let vi_item = menu_item(mtm, &menu, sel!(selectVietnamese:));
+    let en_item = menu_item(mtm, &menu, sel!(selectEnglish:));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let open_item = menu_item(mtm, &menu, "Open UViet…", sel!(openApp:));
+    let open_item = menu_item(mtm, &menu, sel!(openApp:));
 
     let commands = MenuCommands::new(
         item.clone(),
         button,
         vi_item.clone(),
         en_item.clone(),
+        open_item.clone(),
         icon_vi,
         icon_en,
     );
@@ -222,19 +235,14 @@ fn observe_input_source(observer: &AnyObject) {
     }
 }
 
-/// Add a menu item running `action` to `menu` and return it.
-fn menu_item(
-    mtm: MainThreadMarker,
-    menu: &NSMenu,
-    title: &str,
-    action: Sel,
-) -> Retained<NSMenuItem> {
-    // SAFETY: the selector exists on MenuCommands, and the title is
-    // display-only.
+/// Add an untitled menu item running `action` to `menu` and return it;
+/// `refresh` titles it.
+fn menu_item(mtm: MainThreadMarker, menu: &NSMenu, action: Sel) -> Retained<NSMenuItem> {
+    // SAFETY: the selector exists on MenuCommands.
     unsafe {
         let item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str(title),
+            &NSString::new(),
             Some(action),
             &NSString::new(),
         );
@@ -243,7 +251,7 @@ fn menu_item(
     }
 }
 
-/// Point the icon and the checkmarks at the current language; a no-op
+/// Point the icon, checkmarks and titles at the current state; a no-op
 /// until the status item exists.
 pub fn refresh() {
     COMMANDS.with(|cell| {

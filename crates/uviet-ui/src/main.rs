@@ -2,8 +2,9 @@
 //! `--uninstall` are headless modes so xtask can drive the same code.
 
 mod app;
-mod i18n;
 mod installer;
+
+use uviet_i18n as i18n;
 
 fn main() {
     match std::env::args().nth(1).as_deref() {

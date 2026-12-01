@@ -83,7 +83,7 @@ impl Default for Settings {
             relaxed_coda: false,
             toggle_shortcut: ToggleShortcut::default(),
             theme: Theme::System,
-            language: "en".to_owned(),
+            language: "vi".to_owned(),
         }
     }
 }

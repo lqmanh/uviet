@@ -14,7 +14,8 @@ use rune_kit::{
 };
 use uviet_core::{Method, Settings, Theme as AppTheme, ToggleShortcut};
 
-use crate::i18n::{self, format, tr};
+use uviet_i18n::{self as i18n, format, tr};
+
 use crate::installer::{self, Status};
 
 struct Paint {
@@ -264,15 +265,15 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
 
     let method_labels = ["Telex", "VNI", "Simple Telex"];
     let method = method_index(s.settings.input_method);
-    let typing_rows = vec![
+    let general_rows = vec![
         setting_row(
             &p,
             "method",
-            tr(i18n::TYPING_METHOD),
+            tr(i18n::GENERAL_TYPING_METHOD),
             None,
             SegmentedControl::new(&method_labels, Some(method))
                 .fit()
-                .label(tr(i18n::TYPING_METHOD))
+                .label(tr(i18n::GENERAL_TYPING_METHOD))
                 .on_pick(|s: &mut App, index, _| {
                     s.settings.input_method = match index {
                         0 => Method::Telex,
@@ -286,54 +287,54 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         toggle_row(
             &p,
             "orthography",
-            tr(i18n::TYPING_ORTHOGRAPHY),
-            Some(hint(&hint_style, tr(i18n::TYPING_ORTHOGRAPHY_HINT))),
+            tr(i18n::GENERAL_ORTHOGRAPHY),
+            Some(hint(&hint_style, tr(i18n::GENERAL_ORTHOGRAPHY_HINT))),
             s.settings.modern_orthography,
             |s: &mut App| s.settings.modern_orthography ^= true,
         ),
         toggle_row(
             &p,
             "english",
-            tr(i18n::TYPING_ENGLISH_OVERRIDE),
-            Some(hint(&hint_style, tr(i18n::TYPING_ENGLISH_OVERRIDE_HINT))),
+            tr(i18n::GENERAL_ENGLISH_OVERRIDE),
+            Some(hint(&hint_style, tr(i18n::GENERAL_ENGLISH_OVERRIDE_HINT))),
             s.settings.english_override,
             |s: &mut App| s.settings.english_override ^= true,
         ),
         toggle_row(
             &p,
             "quick-start",
-            tr(i18n::TYPING_QUICK_START),
-            Some(hint(&hint_style, tr(i18n::TYPING_QUICK_START_HINT))),
+            tr(i18n::GENERAL_QUICK_START),
+            Some(hint(&hint_style, tr(i18n::GENERAL_QUICK_START_HINT))),
             s.settings.quick_start,
             |s: &mut App| s.settings.quick_start ^= true,
         ),
         toggle_row(
             &p,
             "quick-telex",
-            tr(i18n::TYPING_QUICK_TELEX),
-            Some(hint(&hint_style, tr(i18n::TYPING_QUICK_TELEX_HINT))),
+            tr(i18n::GENERAL_QUICK_TELEX),
+            Some(hint(&hint_style, tr(i18n::GENERAL_QUICK_TELEX_HINT))),
             s.settings.quick_telex,
             |s: &mut App| s.settings.quick_telex ^= true,
         ),
         toggle_row(
             &p,
             "relaxed-coda",
-            tr(i18n::TYPING_RELAXED_CODA),
-            Some(hint(&hint_style, tr(i18n::TYPING_RELAXED_CODA_HINT))),
+            tr(i18n::GENERAL_RELAXED_CODA),
+            Some(hint(&hint_style, tr(i18n::GENERAL_RELAXED_CODA_HINT))),
             s.settings.relaxed_coda,
             |s: &mut App| s.settings.relaxed_coda ^= true,
         ),
         setting_row(
             &p,
             "shortcut",
-            tr(i18n::TYPING_SHORTCUT),
-            Some(hint(&hint_style, tr(i18n::TYPING_SHORTCUT_HINT))),
+            tr(i18n::GENERAL_SHORTCUT),
+            Some(hint(&hint_style, tr(i18n::GENERAL_SHORTCUT_HINT))),
             SegmentedControl::new(
                 &CHORDS.map(|(label, _)| label),
                 Some(shortcut_index(s.settings.toggle_shortcut)),
             )
             .fit()
-            .label(tr(i18n::TYPING_SHORTCUT))
+            .label(tr(i18n::GENERAL_SHORTCUT))
             .on_pick(|s: &mut App, index, _| {
                 s.settings.toggle_shortcut = CHORDS[index].1;
                 s.save();
@@ -448,7 +449,12 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                         .pb(space::S6)
                         .gap(space::S6)
                         .child(brand)
-                        .child(section(&p, "typing", tr(i18n::TYPING_SECTION), typing_rows))
+                        .child(section(
+                            &p,
+                            "general",
+                            tr(i18n::GENERAL_SECTION),
+                            general_rows,
+                        ))
                         .child(section(&p, "input-method", tr(i18n::IM_SECTION), im_rows))
                         .child(section(
                             &p,

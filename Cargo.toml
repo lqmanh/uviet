@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/uviet-core",
+    "crates/uviet-i18n",
     "crates/uviet-macos",
     "crates/uviet-ui",
     "xtask",
@@ -21,6 +22,7 @@ dbg_macro = "deny"
 [workspace.dependencies]
 uvie = "=3.1.6"
 uviet-core = { path = "crates/uviet-core" }
+uviet-i18n = { path = "crates/uviet-i18n" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "a32e89e770f8c8b82bc679b4683426a8fd020544" }

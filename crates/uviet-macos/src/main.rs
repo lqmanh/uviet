@@ -35,6 +35,11 @@ fn main() {
     // alive for the whole lifetime.
     let _server = server;
 
+    // The menu bar text follows the saved language, so set it before the
+    // status item is built.
+    let settings = uviet_core::Settings::read().unwrap_or_default();
+    uviet_i18n::set_language(&settings.language);
+
     // This process is always running, so it draws the menu bar language
     // icon.
     uviet_macos::menubar::setup(mtm);

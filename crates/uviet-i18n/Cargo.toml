@@ -1,0 +1,18 @@
+[package]
+name = "uviet-i18n"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rune-i18n.workspace = true
+
+[build-dependencies]
+rune-i18n = { workspace = true, features = ["codegen"] }
+
+[dev-dependencies]
+serde_json.workspace = true
