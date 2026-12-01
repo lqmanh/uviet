@@ -61,12 +61,13 @@ pub(super) fn status() -> Status {
     }
 }
 
-/// A running instance keeps the old bundle open.
+/// A running instance keeps the old bundle open. Match any executable in
+/// the bundle's `MacOS` directory so every one counts.
 fn stop_running() {
     if let Some(installed) = installed_app() {
         let _ = Command::new("pkill")
             .arg("-f")
-            .arg(installed.join("Contents/MacOS/UViet"))
+            .arg(installed.join("Contents/MacOS"))
             .status();
     }
 }

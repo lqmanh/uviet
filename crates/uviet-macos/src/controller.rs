@@ -13,6 +13,7 @@ use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
     apply_edits, caret_after_insert, not_found_range, read_prefix, replace_range, selected_range,
+    writable_at_start,
 };
 use crate::event::{map_event, toggle_chord};
 
@@ -39,7 +40,7 @@ fn settings_mtime() -> Option<SystemTime> {
 thread_local! {
     /// The last valid settings and the mtime they were read from, shared by
     /// every controller: IMK runs them all on the main thread.
-    static SETTINGS: Cell<Option<(Settings, Option<SystemTime>)>> = const { Cell::new(None) };
+    static SETTINGS: RefCell<Option<(Settings, Option<SystemTime>)>> = const { RefCell::new(None) };
 }
 
 /// The last valid settings, re-read when the file has changed. An invalid
@@ -48,18 +49,23 @@ thread_local! {
 fn current_settings() -> Settings {
     SETTINGS.with(|cache| {
         let mtime = settings_mtime();
-        let cached = cache.get();
-        if let Some((settings, _)) = cached.filter(|(_, read_at)| *read_at == mtime) {
-            return settings;
+        {
+            let cached = cache.borrow();
+            if let Some((settings, _)) = cached.as_ref().filter(|(_, read_at)| *read_at == mtime) {
+                return settings.clone();
+            }
         }
         match Settings::read() {
             Ok(settings) => {
-                cache.set(Some((settings, mtime)));
+                *cache.borrow_mut() = Some((settings.clone(), mtime));
                 settings
             }
             Err(_) => {
                 eprintln!("UViet: settings unreadable, keeping the last valid settings");
-                cached.map_or_else(Settings::default, |(settings, _)| settings)
+                cache
+                    .borrow()
+                    .as_ref()
+                    .map_or_else(Settings::default, |(settings, _)| settings.clone())
             }
         }
     })
@@ -70,6 +76,9 @@ fn current_settings() -> Settings {
 struct DirectState {
     prefix: String,
     caret: NSUInteger,
+    /// The caret read back after an insert was not believable, so the next
+    /// key leaves the written text alone and continues in marked text.
+    untrusted: bool,
 }
 
 fn utf16_len(text: &str) -> NSUInteger {
@@ -82,9 +91,11 @@ fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) 
         // Nothing is tracked before the caret. Insert at the client's own
         // caret, which can differ from the reported one, then read it back.
         let inserted = utf16_len(text);
-        let fallback = state.caret + inserted;
         replace_range(client, not_found_range(), text);
-        state.caret = caret_after_insert(client, inserted, fallback);
+        match caret_after_insert(client, inserted) {
+            Some(caret) => state.caret = caret,
+            None => state.untrusted = true,
+        }
     } else {
         let start = state.caret - length;
         replace_range(client, NSRange::new(start, length), text);
@@ -104,7 +115,7 @@ pub struct Ivars {
     /// Both chord modifiers are held and no key has intervened since.
     chord_armed: Cell<bool>,
     /// The settings this controller's session was built from.
-    settings: Cell<Settings>,
+    settings: RefCell<Settings>,
     direct: RefCell<Option<DirectState>>,
 }
 
@@ -135,7 +146,7 @@ define_class!(
             let this = this.set_ivars(Ivars {
                 session: RefCell::new(Session::new(settings.to_config())),
                 chord_armed: Cell::new(false),
-                settings: Cell::new(settings),
+                settings: RefCell::new(settings),
                 direct: RefCell::new(None),
             });
             // SAFETY: the superclass initializer is invoked on a fully
@@ -174,6 +185,9 @@ define_class!(
             // context left behind, then forget tracked text.
             self.finish_with_client(sender);
             self.reload_settings();
+            // Re-apply the menu bar state in case the input-source
+            // notification was missed.
+            crate::menubar::update_visibility();
             // SAFETY: plain superclass call with the original arguments.
             // The activation state machine stays InputMethodKit's own.
             unsafe { msg_send![super(self), activateServer: sender] }
@@ -247,18 +261,34 @@ impl UVietInputController {
     }
 
     fn handle_direct_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
-        // With no live direct composition, these keys belong to the client.
-        // Seeding the word under the caret first would make Backspace edit
-        // that word and Escape rewrite it with canonical keys.
-        if self.ivars().direct.borrow().is_none() && matches!(key.key, Key::Escape | Key::Backspace)
-        {
+        // Backspace always belongs to the client: Chromium apps run it
+        // natively even when it is consumed, so editing the tracked word would
+        // delete twice. Escape does too when nothing is tracked, since seeding
+        // would rewrite the word with canonical keys.
+        let tracked = self.ivars().direct.borrow().is_some();
+        if key.key == Key::Backspace || (!tracked && key.key == Key::Escape) {
+            self.ivars().direct.replace(None);
             self.ivars().session.borrow_mut().reset();
             return false;
+        }
+        // The caret read back after the last insert was not believable, so no
+        // replacement range can be trusted. What is written stays as typed.
+        if self
+            .ivars()
+            .direct
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.untrusted)
+        {
+            return self.fall_back_to_marked(client, key);
         }
         let Some(range) = selected_range(client) else {
             return self.fall_back_to_marked(client, key);
         };
         if needs_seed(self.ivars().direct.borrow().as_ref(), range) {
+            if range == NSRange::new(0, 0) && !writable_at_start(client) {
+                return self.fall_back_to_marked(client, key);
+            }
             // Typing over a selection starts a fresh word: the first insert
             // replaces the selection at the client's own caret, so there is
             // no text before it to seed.
@@ -285,6 +315,7 @@ impl UVietInputController {
             self.ivars().direct.replace(Some(DirectState {
                 prefix,
                 caret: range.location,
+                untrusted: false,
             }));
         }
 
@@ -341,7 +372,7 @@ impl UVietInputController {
     fn handle_flags_changed(&self, event: &NSEvent, client: &AnyObject) {
         let armed = self.ivars().chord_armed.get();
         let (armed, toggle) = toggle_chord(
-            self.ivars().settings.get().toggle_shortcut,
+            self.ivars().settings.borrow().toggle_shortcut,
             armed,
             event.modifierFlags(),
         );
@@ -363,12 +394,14 @@ impl UVietInputController {
     /// controller, not per file change, lets every open app catch up.
     fn reload_settings(&self) {
         let settings = current_settings();
-        if self.ivars().settings.replace(settings) != settings {
-            self.ivars()
-                .session
-                .replace(Session::new(settings.to_config()));
-            self.ivars().direct.replace(None);
+        if *self.ivars().settings.borrow() == settings {
+            return;
         }
+        self.ivars()
+            .session
+            .replace(Session::new(settings.to_config()));
+        self.ivars().settings.replace(settings);
+        self.ivars().direct.replace(None);
     }
 
     /// End the composition at a session boundary. Direct text is already
@@ -421,6 +454,7 @@ mod tests {
         DirectState {
             prefix: String::new(),
             caret,
+            untrusted: false,
         }
     }
 

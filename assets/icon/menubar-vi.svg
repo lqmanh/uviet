@@ -1,5 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <!-- Menu bar template image, generated from uviet-mark.svg by `cargo xtask icons`. Don't edit. -->
   <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
     <rect width="16" height="16" fill="#ffffff"/>
     <g transform="translate(8 8) scale(0.0176 -0.0176) translate(-322.25 -248)">

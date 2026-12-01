@@ -2,6 +2,7 @@
 name = "uviet-macos"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [lints]
@@ -36,6 +37,8 @@ objc2-foundation = { version = "0.3.2", features = [
     "NSAttributedString",
     "NSBundle",
     "NSDictionary",
+    "NSDistributedNotificationCenter",
+    "NSNotification",
     "NSObjCRuntime",
     "NSRange",
     "NSString",
@@ -46,5 +49,5 @@ objc2-foundation = { version = "0.3.2", features = [
 objc2-input-method-kit = "0.3.2"
 
 [[bin]]
-name = "UViet"
+name = "UVietIM"
 path = "src/main.rs"

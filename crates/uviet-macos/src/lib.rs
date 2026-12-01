@@ -6,6 +6,7 @@
 mod client;
 mod controller;
 mod event;
+mod input_source;
 pub mod menubar;
 
 pub use controller::UVietInputController;

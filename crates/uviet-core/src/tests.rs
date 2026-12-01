@@ -5,7 +5,7 @@
 use crate::key::{Key, KeyEvent};
 use crate::outcome::{Disposition, Edit, Outcome};
 use crate::seed::keystrokes;
-use crate::settings::{Method, Settings, ToggleShortcut};
+use crate::settings::{Method, Settings, Theme, ToggleShortcut};
 use crate::{Config, Session};
 use std::path::PathBuf;
 use uvie::InputMethod;
@@ -266,12 +266,16 @@ fn settings_default_is_the_daily_driver() {
     assert!(settings.modern_orthography && settings.english_override);
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
     assert_eq!(settings.toggle_shortcut, ToggleShortcut::ControlShift);
+    assert_eq!(settings.theme, Theme::System);
+    assert_eq!(settings.language, "en");
     // The daily driver reaches the engine intact.
     let config = settings.to_config();
     assert!(config.method == InputMethod::Telex);
     assert!(config.modern_orthography && config.english_override);
     let raw = serde_json::to_string(&settings).unwrap();
     assert!(raw.contains("\"control+shift\""), "{raw}");
+    assert!(raw.contains("\"system\""), "{raw}");
+    assert!(raw.contains("\"en\""), "{raw}");
 }
 
 #[test]
@@ -285,12 +289,19 @@ fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
     // Every missing field took its default.
     assert!(settings.modern_orthography && settings.english_override);
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
+    assert_eq!(settings.theme, Theme::System);
+    assert_eq!(settings.language, "en");
+
+    let explicit = Settings::parse(r#"{"theme":"dark","language":"vi"}"#).unwrap();
+    assert_eq!(explicit.theme, Theme::Dark);
+    assert_eq!(explicit.language, "vi");
 }
 
 #[test]
 fn settings_invalid_json_is_an_error() {
     assert!(Settings::parse("{").is_err());
     assert!(Settings::parse(r#"{"input_method":"morse"}"#).is_err());
+    assert!(Settings::parse(r#"{"theme":"morse"}"#).is_err());
 }
 
 #[test]

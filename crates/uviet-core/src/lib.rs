@@ -15,5 +15,5 @@ mod tests;
 pub use crate::key::{Key, KeyEvent};
 pub use crate::outcome::{Disposition, Edit, Outcome};
 pub use crate::session::{Config, Session};
-pub use crate::settings::{Method, Settings, SettingsError, ToggleShortcut};
+pub use crate::settings::{Method, Settings, SettingsError, Theme, ToggleShortcut};
 pub use uvie::InputMethod;

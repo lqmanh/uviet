@@ -45,8 +45,20 @@ impl Method {
     }
 }
 
+/// The app's appearance. The input method ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "light")]
+    Light,
+    #[serde(rename = "dark")]
+    Dark,
+}
+
 /// The settings document. `Default` is the daily-driver config.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub input_method: Method,
@@ -56,6 +68,8 @@ pub struct Settings {
     pub quick_telex: bool,
     pub relaxed_coda: bool,
     pub toggle_shortcut: ToggleShortcut,
+    pub theme: Theme,
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -68,6 +82,8 @@ impl Default for Settings {
             quick_telex: false,
             relaxed_coda: false,
             toggle_shortcut: ToggleShortcut::default(),
+            theme: Theme::System,
+            language: "en".to_owned(),
         }
     }
 }

@@ -9,7 +9,7 @@ A Vietnamese input method for macOS, powered by [uvie-rs](https://github.com/uvi
 1. Open the downloaded DMG and drag UViet into Applications.
 2. First launch: right-click UViet in Applications and choose **Open** (it isn't notarized, so Gatekeeper needs a one-time approval).
 3. Click **Install** in the UViet window, then add UViet under System Settings → Keyboard → Input Sources.
-4. Turn off **Show Input menu in menu bar** — UViet shows its own icon there, and the menu switches Vietnamese and English. The toggle shortcut also switches it; the default is Control+Shift, pressed and released without another key.
+4. UViet's menu bar icon switches Vietnamese and English, and so does the toggle shortcut (Control+Shift by default).
 
 ## Development
 
@@ -30,7 +30,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for boundaries and invariants.
 
 ## Next
 
-- Per-app language memory.
-- Macros.
-- Automated e2e tests.
-- Move seeding, which rebuilds a session from a word already in the document, to uvie-rs.
+- Per-app language selection
+- Macros
+- Automated E2E tests
+- Move seeding, which rebuilds a session from a word already in the document, to uvie-rs
+- Rewrite earlier words once a later word shows the sentence is English (`this is a test`, `didn't`)
+- Language hint support
+- Debug mode

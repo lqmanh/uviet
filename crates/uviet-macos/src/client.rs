@@ -4,11 +4,12 @@
 
 use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::sel;
-use objc2_app_kit::{NSMarkedClauseSegmentAttributeName, NSUnderlineStyleAttributeName};
+use objc2_app_kit::NSMarkedClauseSegmentAttributeName;
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSRange, NSString, NSUInteger,
+    NSAttributedString, NSDictionary, NSInteger, NSNotFound, NSNumber, NSRange, NSString,
+    NSUInteger,
 };
 use uviet_core::Edit;
 
@@ -26,12 +27,16 @@ pub(super) fn apply_edits(client: &AnyObject, edits: &[Edit]) {
     }
 }
 
+/// Whether the client responds to `selector`.
+fn responds(client: &AnyObject, selector: Sel) -> bool {
+    // SAFETY: `respondsToSelector:` is available on every Objective-C object
+    // and only inspects its method table.
+    unsafe { msg_send![client, respondsToSelector: selector] }
+}
+
 /// The client's selection when it reports a usable range.
 pub(super) fn selected_range(client: &AnyObject) -> Option<NSRange> {
-    // SAFETY: `client` is an Objective-C object, and `respondsToSelector:`
-    // is available on every object and only inspects its method table.
-    let responds: bool = unsafe { msg_send![client, respondsToSelector: sel!(selectedRange)] };
-    if !responds {
+    if !responds(client, sel!(selectedRange)) {
         return None;
     }
     // SAFETY: the check above confirmed the client responds to
@@ -44,26 +49,30 @@ pub(super) fn selected_range(client: &AnyObject) -> Option<NSRange> {
 }
 
 /// The caret after inserting `inserted` characters at the client's own
-/// caret. A client may keep reporting the field's nominal caret (0) when
-/// it does not support text access, so a reported position before the
-/// inserted text is not trusted; `fallback` keeps the next key's caret
-/// check able to notice the mismatch and reseed.
-pub(super) fn caret_after_insert(
-    client: &AnyObject,
-    inserted: NSUInteger,
-    fallback: NSUInteger,
-) -> NSUInteger {
-    inserted_caret(selected_range(client), inserted, fallback)
+/// caret, or `None` when the read-back is not believable. A client may keep
+/// reporting the field's nominal caret (0) when it does not support text
+/// access, so a reported position before the inserted text is not trusted.
+pub(super) fn caret_after_insert(client: &AnyObject, inserted: NSUInteger) -> Option<NSUInteger> {
+    inserted_caret(selected_range(client), inserted)
 }
 
-fn inserted_caret(
-    reported: Option<NSRange>,
-    inserted: NSUInteger,
-    fallback: NSUInteger,
-) -> NSUInteger {
+fn inserted_caret(reported: Option<NSRange>, inserted: NSUInteger) -> Option<NSUInteger> {
     reported
         .filter(|range| range.length == 0 && range.location >= inserted)
-        .map_or(fallback, |range| range.location)
+        .map(|range| range.location)
+}
+
+/// Whether a word can start in place at the start of the field. Some clients
+/// answer caret 0 without supporting text access; an empty field, or text
+/// after the caret that can be read, shows the caret is real.
+pub(super) fn writable_at_start(client: &AnyObject) -> bool {
+    if !responds(client, sel!(length)) {
+        return false;
+    }
+    // SAFETY: the check above confirmed the client responds to `length`,
+    // which IMKTextInput declares as returning an NSInteger.
+    let length: NSInteger = unsafe { msg_send![client, length] };
+    length == 0 || text_in_range(client, NSRange::new(0, 1)).is_some()
 }
 
 /// The range to read before `caret`, or None at the start of the field.
@@ -101,11 +110,7 @@ pub(super) fn replace_range(client: &AnyObject, range: NSRange, text: &str) {
 }
 
 fn text_in_range(client: &AnyObject, range: NSRange) -> Option<String> {
-    // SAFETY: `client` is an Objective-C object, and `respondsToSelector:`
-    // is available on every object and only inspects its method table.
-    let responds: bool =
-        unsafe { msg_send![client, respondsToSelector: sel!(attributedSubstringFromRange:)] };
-    if !responds {
+    if !responds(client, sel!(attributedSubstringFromRange:)) {
         return None;
     }
     // SAFETY: the protocol declares this method with an NSRange and an
@@ -155,22 +160,16 @@ fn is_combining_mark(ch: char) -> bool {
 }
 
 /// Show `text` as marked text with the caret at its end; an empty string
-/// clears the marked range. The attributed string carries
-/// `underlineStyle: none`, so the composition renders as plain text
-/// instead of the client's default underline.
+/// clears the marked range. AppKit draws marked text with its own underline;
+/// clients ignore `underlineStyle`, so only the clause segment is set.
 fn set_marked_text(client: &AnyObject, text: &str) {
     let string = NSString::from_str(text);
     let caret = string.len_utf16() as NSUInteger;
-    // SAFETY: AppKit is linked, so it exports the attribute-name constants.
-    let keys = unsafe {
-        [
-            NSUnderlineStyleAttributeName,
-            NSMarkedClauseSegmentAttributeName,
-        ]
-    };
+    // SAFETY: AppKit is linked, so it exports the attribute-name constant.
+    let keys = unsafe { [NSMarkedClauseSegmentAttributeName] };
     let zero: Retained<AnyObject> = NSNumber::new_isize(0).into();
-    let values = [&*zero, &*zero];
-    // SAFETY: NSNumber objects are valid values for both attribute keys.
+    let values = [&*zero];
+    // SAFETY: NSNumber is a valid value for the clause segment key.
     let marked = unsafe {
         NSAttributedString::new_with_attributes(&string, &NSDictionary::from_slices(&keys, &values))
     };
@@ -230,13 +229,13 @@ mod tests {
 
     #[test]
     fn the_caret_after_an_insert_is_read_back_when_trustworthy() {
-        assert_eq!(inserted_caret(None, 1, 8), 8);
+        assert_eq!(inserted_caret(None, 1), None);
         // A client stuck at the field's nominal caret 0 is not trusted.
-        assert_eq!(inserted_caret(Some(NSRange::new(0, 0)), 1, 8), 8);
+        assert_eq!(inserted_caret(Some(NSRange::new(0, 0)), 1), None);
         // A real caret after the inserted text is.
-        assert_eq!(inserted_caret(Some(NSRange::new(6, 0)), 1, 8), 6);
+        assert_eq!(inserted_caret(Some(NSRange::new(6, 0)), 1), Some(6));
         // A selection is not a caret.
-        assert_eq!(inserted_caret(Some(NSRange::new(6, 2)), 1, 8), 8);
+        assert_eq!(inserted_caret(Some(NSRange::new(6, 2)), 1), None);
     }
 
     #[test]

@@ -53,11 +53,11 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-const TEMPLATE: &str = "platform/macos/UVietIM-Info.plist";
+const IM_TEMPLATE: &str = "platform/macos/UVietIM-Info.plist";
 const APP_TEMPLATE: &str = "platform/macos/UViet-Info.plist";
 
-fn executable_name(sh: &Shell) -> Result<String> {
-    Ok(cmd!(sh, "plutil -extract CFBundleExecutable raw -o - {TEMPLATE}").read()?)
+fn executable_name(sh: &Shell, template: &str) -> Result<String> {
+    Ok(cmd!(sh, "plutil -extract CFBundleExecutable raw -o - {template}").read()?)
 }
 
 fn crate_version(sh: &Shell, package: &str) -> Result<String> {
@@ -74,11 +74,11 @@ fn bundle_input_method(sh: &Shell, release: bool) -> Result<PathBuf> {
     let release_flag = release.then_some("--release");
     cmd!(sh, "cargo build -p uviet-macos --locked {release_flag...}").run()?;
 
-    let executable = executable_name(sh)?;
+    let executable = executable_name(sh, IM_TEMPLATE)?;
     let version = crate_version(sh, "uviet-macos")?;
 
-    // The bundle directory is UVietIM.app; the binary and the bundle
-    // identifier keep their names.
+    // The bundle directory is UVietIM.app; the executable name comes from
+    // the plist.
     let app = root().join("target/bundle/UVietIM.app");
     let contents = app.join("Contents");
     sh.remove_path(&app)?;
@@ -92,7 +92,7 @@ fn bundle_input_method(sh: &Shell, release: bool) -> Result<PathBuf> {
     }
 
     let plist = contents.join("Info.plist");
-    sh.copy_file(TEMPLATE, &plist)?;
+    sh.copy_file(IM_TEMPLATE, &plist)?;
     for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
         cmd!(sh, "plutil -replace {key} -string {version} {plist}")
             .quiet()
@@ -111,13 +111,14 @@ fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
     let profile = if release { "release" } else { "debug" };
     let release_flag = release.then_some("--release");
     cmd!(sh, "cargo build -p uviet-ui --locked {release_flag...}").run()?;
+    let executable = executable_name(sh, APP_TEMPLATE)?;
     let version = crate_version(sh, "uviet-ui")?;
 
     let app = root().join("target/bundle/UViet.app");
     let contents = app.join("Contents");
     sh.remove_path(&app)?;
     sh.copy_file(
-        root().join(format!("target/{profile}/UViet")),
+        root().join(format!("target/{profile}/{executable}")),
         sh.create_dir(contents.join("MacOS"))?,
     )?;
     let resources = sh.create_dir(contents.join("Resources"))?;
@@ -160,10 +161,11 @@ fn installed_app(_sh: &Shell) -> Result<PathBuf> {
 fn install(sh: &Shell) -> Result<()> {
     let app = bundle(sh, false)?;
     let installed = installed_app(sh)?;
+    let executable = executable_name(sh, APP_TEMPLATE)?;
     sh.remove_path(&installed)?;
     cmd!(sh, "ditto {app} {installed}").run()?;
     // The app owns every install step; this runs its headless mode.
-    cmd!(sh, "{installed}/Contents/MacOS/UViet --install").run()?;
+    cmd!(sh, "{installed}/Contents/MacOS/{executable} --install").run()?;
     println!("installed {}", installed.display());
     Ok(())
 }
@@ -171,12 +173,13 @@ fn install(sh: &Shell) -> Result<()> {
 fn uninstall(sh: &Shell) -> Result<()> {
     let installed = installed_app(sh)?;
     if installed.exists() {
-        cmd!(sh, "{installed}/Contents/MacOS/UViet --uninstall").run()?;
+        let executable = executable_name(sh, APP_TEMPLATE)?;
+        cmd!(sh, "{installed}/Contents/MacOS/{executable} --uninstall").run()?;
         sh.remove_path(&installed)?;
         println!("removed {}", installed.display());
     } else {
         // Still uninstall the input method when only it is present.
-        cmd!(sh, "pkill -f UVietIM.app/Contents/MacOS/UViet")
+        cmd!(sh, "pkill -f UVietIM.app/Contents/MacOS")
             .quiet()
             .ignore_status()
             .run()?;
@@ -267,24 +270,42 @@ impl Mark {
         })
     }
 
-    /// The .icns master: the tile on Apple's 1024 px grid.
-    fn app_icon(&self) -> String {
-        let (tile, inset) = (824.0, 100.0);
-        let place = place(512.0, 512.0, GLYPH_SHARE * tile / self.height, self.center);
+    /// The app icon: the tile filling its 824 px canvas.
+    fn app_icon(&self, dark: bool) -> String {
+        self.tile_icon(dark, 824, 0.0)
+    }
+
+    /// The .icns master: the same tile on Apple's 1024 px grid.
+    fn icns_master(&self) -> String {
+        self.tile_icon(false, 1024, 100.0)
+    }
+
+    fn tile_icon(&self, dark: bool, size: u32, inset: f32) -> String {
+        let tile = 824.0;
+        let middle = inset + tile / 2.0;
+        let place = place(
+            middle,
+            middle,
+            GLYPH_SHARE * tile / self.height,
+            self.center,
+        );
+        let (background, letter) = if dark {
+            (self.letter_fill.as_str(), CREAM)
+        } else {
+            (CREAM, self.letter_fill.as_str())
+        };
         svg(
-            1024,
-            "App icon",
+            size,
             &format!(
-                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="{CREAM}"/>
+                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="{background}"/>
   <g transform="{place}">
     <path d="{}" fill="{}"/>
-    <path d="{}" fill="{}"/>
+    <path d="{}" fill="{letter}"/>
   </g>"##,
                 num(CORNER * tile),
                 self.horn,
                 self.horn_fill,
                 self.letter,
-                self.letter_fill
             ),
         )
     }
@@ -297,7 +318,6 @@ impl Mark {
         let scale = GLYPH_SHARE * tile / self.height;
         svg(
             16,
-            "Menu bar template image",
             &format!(
                 r##"  <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
     <rect width="16" height="16" fill="#ffffff"/>
@@ -325,7 +345,6 @@ impl Mark {
         let center = (self.letter_center_x, self.center.1);
         svg(
             16,
-            "Menu bar template image",
             &format!(
                 r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="none" stroke="#000000" stroke-width="{line}"/>
 {}"##,
@@ -374,10 +393,9 @@ fn place(x: f32, y: f32, scale: f32, (cx, cy): (f32, f32)) -> String {
     )
 }
 
-fn svg(size: u32, what: &str, body: &str) -> String {
+fn svg(size: u32, body: &str) -> String {
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">
-  <!-- {what}, generated from uviet-mark.svg by `cargo xtask icons`. Don't edit. -->
 {body}
 </svg>
 "#
@@ -390,9 +408,9 @@ fn icons(sh: &Shell) -> Result<()> {
     let mark = Mark::read(&dir.join("uviet-mark.svg"))?;
     let work = sh.create_temp_dir()?;
 
-    let app_svg = mark.app_icon();
-    sh.write_file(dir.join("uviet.svg"), &app_svg)?;
-    let app = parse_svg(&app_svg)?;
+    sh.write_file(dir.join("uviet.svg"), mark.app_icon(false))?;
+    sh.write_file(dir.join("uviet-dark.svg"), mark.app_icon(true))?;
+    let app = parse_svg(&mark.icns_master())?;
     let iconset = work.path().join("AppIcon.iconset");
     sh.create_dir(&iconset)?;
     for size in [16, 32, 128, 256, 512] {
@@ -404,7 +422,7 @@ fn icons(sh: &Shell) -> Result<()> {
     cmd!(sh, "iconutil -c icns -o {icns} {iconset}")
         .quiet()
         .run()?;
-    println!("wrote uviet.svg, {}", icns.display());
+    println!("wrote uviet.svg, uviet-dark.svg, {}", icns.display());
 
     for (name, glyph_svg) in [
         ("menubar-vi", mark.menu_vi()),
