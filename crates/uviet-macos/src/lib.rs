@@ -8,6 +8,7 @@ mod controller;
 mod event;
 mod input_source;
 pub mod menubar;
+mod recording;
 
 pub use controller::UVietInputController;
 

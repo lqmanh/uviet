@@ -1,4 +1,7 @@
 {
+  "advanced.developerMode": "Developer mode",
+  "advanced.developerModeHint": "Tools for developing and debugging",
+  "advanced.section": "Advanced",
   "app.tagline": "Vietnamese input method",
   "app.title": "UViet",
   "error.details": "Details",
@@ -35,6 +38,9 @@
   "interface.theme": "Theme",
   "menu.english": "English",
   "menu.open": "Open UViet…",
+  "menu.showRecordings": "Show saved recordings",
+  "menu.startRecording": "Start debug recording",
+  "menu.stopRecording": "Stop debug recording",
   "menu.vietnamese": "Vietnamese",
   "theme.dark": "Dark",
   "theme.light": "Light",

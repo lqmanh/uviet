@@ -12,10 +12,11 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
-    apply_edits, caret_after_insert, not_found_range, read_prefix, replace_range, selected_range,
-    writable_at_start,
+    apply_edits, bundle_identifier, caret_after_insert, client_state, not_found_range, read_prefix,
+    replace_range, selected_range, text_range, writable_at_start,
 };
 use crate::event::{map_event, toggle_chord};
+use uviet_core::recording::{self, BoundaryEvent, FallbackReason};
 
 /// The language is global, shared by every client: English passes every
 /// key through, Vietnamese composes. Per-app memory replaces it in slice 4.
@@ -46,7 +47,7 @@ thread_local! {
 /// The last valid settings, re-read when the file has changed. An invalid
 /// file keeps them (or the defaults before any valid read) and is retried
 /// next time, since its mtime isn't cached.
-fn current_settings() -> Settings {
+pub(crate) fn current_settings() -> Settings {
     SETTINGS.with(|cache| {
         let mtime = settings_mtime();
         {
@@ -57,6 +58,15 @@ fn current_settings() -> Settings {
         }
         match Settings::read() {
             Ok(settings) => {
+                let changed = {
+                    let cached = cache.borrow();
+                    cached
+                        .as_ref()
+                        .is_some_and(|(cached, _)| *cached != settings)
+                };
+                if changed {
+                    recording::settings(&settings);
+                }
                 *cache.borrow_mut() = Some((settings.clone(), mtime));
                 settings
             }
@@ -117,6 +127,9 @@ pub struct Ivars {
     /// The settings this controller's session was built from.
     settings: RefCell<Settings>,
     direct: RefCell<Option<DirectState>>,
+    /// The client app identifier for recordings. The outer `None` means it
+    /// has not been read yet; it is cached per activation.
+    app: RefCell<Option<Option<String>>>,
 }
 
 define_class!(
@@ -148,6 +161,7 @@ define_class!(
                 chord_armed: Cell::new(false),
                 settings: RefCell::new(settings),
                 direct: RefCell::new(None),
+                app: RefCell::new(None),
             });
             // SAFETY: the superclass initializer is invoked on a fully
             // allocated instance with the arguments InputMethodKit passed.
@@ -183,7 +197,8 @@ define_class!(
         fn activate_server(&self, sender: Option<&AnyObject>) {
             // Activation is a session boundary: commit anything a previous
             // context left behind, then forget tracked text.
-            self.finish_with_client(sender);
+            self.ivars().app.replace(None);
+            self.finish_with_client(sender, BoundaryEvent::Activate);
             self.reload_settings();
             // Re-apply the menu bar state in case the input-source
             // notification was missed.
@@ -196,12 +211,12 @@ define_class!(
         #[unsafe(method(commitComposition:))]
         fn commit_composition(&self, sender: Option<&AnyObject>) {
             // This method owns the commit entirely, so super is not called.
-            self.finish_with_client(sender);
+            self.finish_with_client(sender, BoundaryEvent::Commit);
         }
 
         #[unsafe(method(deactivateServer:))]
         fn deactivate_server(&self, sender: Option<&AnyObject>) {
-            self.finish_with_client(sender);
+            self.finish_with_client(sender, BoundaryEvent::Deactivate);
             // SAFETY: plain superclass call with the original arguments.
             // The activation state machine stays InputMethodKit's own.
             unsafe { msg_send![super(self), deactivateServer: sender] }
@@ -226,7 +241,7 @@ impl UVietInputController {
                 self.ivars().chord_armed.set(false);
                 // The caret is about to move somewhere the session cannot
                 // track: end the composition, then let the click land.
-                self.finish_with_client(Some(client));
+                self.finish_with_client(Some(client), BoundaryEvent::Click);
                 false
             }
             _ => false,
@@ -240,13 +255,20 @@ impl UVietInputController {
             // text the engine never sees. Both end the composition instead
             // of seeding it.
             if is_english() || key.chord {
-                self.finish_session(Some(client));
+                let boundary = if is_english() {
+                    BoundaryEvent::EnglishPassthrough
+                } else {
+                    BoundaryEvent::Shortcut
+                };
+                self.finish_session(Some(client), boundary);
                 return false;
             }
+            recording::begin_key(key.key);
             // A composing session with no direct tracking is marked text.
             let marked = self.ivars().direct.borrow().is_none()
                 && self.ivars().session.borrow().is_composing();
             if marked {
+                recording::mark_composition();
                 self.handle_marked_key(client, key)
             } else {
                 self.handle_direct_key(client, key)
@@ -254,10 +276,38 @@ impl UVietInputController {
         })
     }
 
+    /// The client app identifier, read once per activation. A recording can
+    /// start mid-activation, so the first key reads it then.
+    fn app_identifier(&self, client: &AnyObject) -> Option<String> {
+        let mut cached = self.ivars().app.borrow_mut();
+        if cached.is_none() {
+            *cached = Some(bundle_identifier(client));
+        }
+        cached.clone().flatten()
+    }
+
+    /// Finish a recorded key from the session's current state.
+    fn record_key_end(&self, client: &AnyObject, consumed: bool) {
+        if !recording::is_recording() {
+            return;
+        }
+        let app = self.app_identifier(client);
+        let session = self.ivars().session.borrow();
+        recording::end_key(
+            app,
+            consumed,
+            session.raw_keys(),
+            session.shown(),
+            consumed.then(|| client_state(client)),
+        );
+    }
+
     fn handle_marked_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
         let outcome = self.ivars().session.borrow_mut().handle(key);
         apply_edits(client, &outcome.edits);
-        outcome.disposition == Disposition::Consume
+        let consumed = outcome.disposition == Disposition::Consume;
+        self.record_key_end(client, consumed);
+        consumed
     }
 
     fn handle_direct_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
@@ -269,6 +319,7 @@ impl UVietInputController {
         if key.key == Key::Backspace || (!tracked && key.key == Key::Escape) {
             self.ivars().direct.replace(None);
             self.ivars().session.borrow_mut().reset();
+            self.record_key_end(client, false);
             return false;
         }
         // The caret read back after the last insert was not believable, so no
@@ -280,22 +331,24 @@ impl UVietInputController {
             .as_ref()
             .is_some_and(|state| state.untrusted)
         {
-            return self.fall_back_to_marked(client, key);
+            return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
         }
         let Some(range) = selected_range(client) else {
-            return self.fall_back_to_marked(client, key);
+            return self.fall_back_to_marked(client, key, FallbackReason::CaretUnavailable);
         };
+        recording::note_before_selection(text_range(range));
         if needs_seed(self.ivars().direct.borrow().as_ref(), range) {
             if range == NSRange::new(0, 0) && !writable_at_start(client) {
-                return self.fall_back_to_marked(client, key);
+                return self.fall_back_to_marked(client, key, FallbackReason::StartUnverified);
             }
             // Typing over a selection starts a fresh word: the first insert
             // replaces the selection at the client's own caret, so there is
             // no text before it to seed.
             let prefix = if range.length == 0 {
                 let Some(prefix) = read_prefix(client, range.location) else {
-                    return self.fall_back_to_marked(client, key);
+                    return self.fall_back_to_marked(client, key, FallbackReason::PrefixUnreadable);
                 };
+                recording::note_prefix(&prefix);
                 prefix
             } else {
                 String::new()
@@ -310,7 +363,7 @@ impl UVietInputController {
                 }
             };
             if !seeded {
-                return self.fall_back_to_marked(client, key);
+                return self.fall_back_to_marked(client, key, FallbackReason::SeedRejected);
             }
             self.ivars().direct.replace(Some(DirectState {
                 prefix,
@@ -321,12 +374,20 @@ impl UVietInputController {
 
         let outcome = self.ivars().session.borrow_mut().handle(key);
         self.apply_direct(client, &outcome);
-        outcome.disposition == Disposition::Consume
+        let consumed = outcome.disposition == Disposition::Consume;
+        self.record_key_end(client, consumed);
+        consumed
     }
 
     /// Fall back to marked text for this composition. The next key tries
     /// direct rendering again.
-    fn fall_back_to_marked(&self, client: &AnyObject, key: KeyEvent) -> bool {
+    fn fall_back_to_marked(
+        &self,
+        client: &AnyObject,
+        key: KeyEvent,
+        reason: FallbackReason,
+    ) -> bool {
+        recording::mark_fallback(reason);
         self.ivars().direct.replace(None);
         self.ivars().session.borrow_mut().reset();
         self.handle_marked_key(client, key)
@@ -386,7 +447,7 @@ impl UVietInputController {
     /// reinterpreted under the other language.
     fn toggle_language(&self, client: &AnyObject) {
         set_english(!is_english());
-        self.finish_with_client(Some(client));
+        self.finish_with_client(Some(client), BoundaryEvent::LanguageToggle);
     }
 
     /// A client activating is a session boundary: rebuild the session when
@@ -396,6 +457,9 @@ impl UVietInputController {
         let settings = current_settings();
         if *self.ivars().settings.borrow() == settings {
             return;
+        }
+        if !settings.developer_mode {
+            recording::stop();
         }
         uviet_i18n::set_language(&settings.language);
         self.ivars()
@@ -409,17 +473,36 @@ impl UVietInputController {
     /// End the composition at a session boundary. Direct text is already
     /// in the document, so only its tracking is dropped; marked text is
     /// committed exactly as shown.
-    fn finish_session(&self, client: Option<&AnyObject>) {
-        let had_marked = self.ivars().direct.borrow().is_none();
+    fn finish_session(&self, client: Option<&AnyObject>, boundary: BoundaryEvent) {
+        let tracked = self.ivars().direct.borrow().is_some();
+        let had_marked = !tracked;
+        let active =
+            recording::is_recording() && (tracked || self.ivars().session.borrow().is_composing());
         let outcome = self.ivars().session.borrow_mut().finish();
         self.ivars().direct.replace(None);
+        let mut committed = None;
         if had_marked && let Some(client) = client {
             apply_edits(client, &outcome.edits);
+            if recording::is_recording() {
+                committed = outcome.edits.iter().find_map(|edit| match edit {
+                    Edit::CommitText(text) if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                });
+            }
+        }
+        // English and shortcut keys pass through unchanged; only record
+        // them when they actually ended something.
+        let end_only = matches!(
+            boundary,
+            BoundaryEvent::EnglishPassthrough | BoundaryEvent::Shortcut
+        );
+        if !end_only || active {
+            recording::boundary(boundary, committed.as_deref());
         }
     }
 
-    fn finish_with_client(&self, client: Option<&AnyObject>) {
-        self.guarded(client, (), || self.finish_session(client));
+    fn finish_with_client(&self, client: Option<&AnyObject>, boundary: BoundaryEvent) {
+        self.guarded(client, (), || self.finish_session(client, boundary));
     }
 
     /// Every IMK entry point runs through this: a Rust panic must never
@@ -429,7 +512,10 @@ impl UVietInputController {
     fn guarded<T>(&self, client: Option<&AnyObject>, default: T, body: impl FnOnce() -> T) -> T {
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => value,
-            Err(_) => {
+            Err(payload) => {
+                if recording::is_recording() {
+                    recording::record_panic(panic_message(payload.as_ref()));
+                }
                 let had_marked = self.ivars().direct.borrow().is_none();
                 self.ivars().session.borrow_mut().reset();
                 self.ivars().direct.replace(None);
@@ -445,6 +531,14 @@ impl UVietInputController {
             }
         }
     }
+}
+
+/// The message from a caught panic, when it carries one.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
 }
 
 #[cfg(test)]

@@ -4129,8 +4129,7 @@ dependencies = [
 [[package]]
 name = "uvie"
 version = "3.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d411714f9a7890f5f38b038a0d4c7b62f7efab24ac8a0613a972f01e5e229624"
+source = "git+https://github.com/lqmanh/uvie-rs?rev=298311bd77abf885710946e19433045e1d61e993#298311bd77abf885710946e19433045e1d61e993"
 dependencies = [
  "cbindgen",
 ]

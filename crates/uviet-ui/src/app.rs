@@ -73,6 +73,8 @@ pub(super) struct App {
     notice_until: Option<f64>,
     /// The language picker's open state.
     language_open: bool,
+    /// The Advanced section's open state; not saved.
+    advanced_open: bool,
     /// Set by [`setup`], which is the first place a waker exists.
     logos: Option<Logos>,
 }
@@ -123,6 +125,7 @@ impl App {
             notice: None,
             notice_until: None,
             language_open: false,
+            advanced_open: false,
             logos: None,
         }
     }
@@ -427,6 +430,15 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         setting_row(&p, "language", tr(i18n::INTERFACE_LANGUAGE), None, language),
     ];
 
+    let advanced_rows = vec![toggle_row(
+        &p,
+        "developer-mode",
+        tr(i18n::ADVANCED_DEVELOPER_MODE),
+        Some(hint(&hint_style, tr(i18n::ADVANCED_DEVELOPER_MODE_HINT))),
+        s.settings.developer_mode,
+        |s: &mut App| s.settings.developer_mode ^= true,
+    )];
+
     let window = col()
         .key("window")
         .role("window")
@@ -461,6 +473,13 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                             "interface",
                             tr(i18n::INTERFACE_SECTION),
                             interface_rows,
+                        ))
+                        .child(advanced_section(
+                            &p,
+                            &k,
+                            tr(i18n::ADVANCED_SECTION),
+                            s.advanced_open,
+                            advanced_rows,
                         ))
                         .child(footer(&p)),
                 ),
@@ -548,6 +567,60 @@ fn shortcut_index(shortcut: ToggleShortcut) -> usize {
 }
 
 fn section(p: &Paint, key: &str, title: &str, rows: Vec<El>) -> El {
+    col()
+        .key(key)
+        .gap(space::S2)
+        .child(
+            text(title)
+                .key("header")
+                .font(type_::SECTION)
+                .color(p.t.text_secondary)
+                .ml(space::S3),
+        )
+        .child(card(p, rows))
+}
+
+/// The Advanced section: the same header style as `section`, but the header
+/// is a disclosure button and the card only exists while open. rune-kit's
+/// `Collapsible` fixes its title to the form-control tokens, so matching the
+/// section headers means building the row here.
+fn advanced_section(p: &Paint, k: &rune_kit::Kit, title: &str, open: bool, rows: Vec<El>) -> El {
+    let arrow = if open {
+        k.glyph.triangle_down
+    } else {
+        k.glyph.triangle_right
+    };
+    let label = row()
+        .gap(space::S1)
+        .center_y()
+        .a11y_hidden()
+        .child(text(title).font(type_::SECTION).color(p.t.text_secondary))
+        .child(icon(arrow, 12.0).color(p.t.text_secondary));
+    // The padding enlarges the hit target; the reduced margin keeps the
+    // title aligned with the other section headers.
+    let header = row()
+        .key("header")
+        .min_h(32.0)
+        .center_y()
+        .px(space::S2)
+        .ml(space::S1)
+        .radius(radius::SM)
+        .hover(p.t.hover)
+        .press(p.t.press)
+        .focusable(true)
+        .role("button")
+        .label(title)
+        .expanded(open)
+        .on_press(|s: &mut App| s.advanced_open = !s.advanced_open)
+        .child(label);
+    let mut section = col().key("advanced").gap(space::S2).child(header);
+    if open {
+        section = section.child(card(p, rows));
+    }
+    section
+}
+
+fn card(p: &Paint, rows: Vec<El>) -> El {
     let count = rows.len();
     let mut card = col()
         .key("card")
@@ -570,17 +643,7 @@ fn section(p: &Paint, key: &str, title: &str, rows: Vec<El>) -> El {
             );
         }
     }
-    col()
-        .key(key)
-        .gap(space::S2)
-        .child(
-            text(title)
-                .key("header")
-                .font(type_::SECTION)
-                .color(p.t.text_secondary)
-                .ml(space::S3),
-        )
-        .child(card)
+    card
 }
 
 fn setting_row(p: &Paint, key: &str, label: &str, subtitle: Option<El>, control: El) -> El {

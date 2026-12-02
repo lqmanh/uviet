@@ -45,6 +45,10 @@ pub const INTERFACE_SECTION: Key = Key::named(KEYS, "interface.section");
 pub const INTERFACE_THEME: Key = Key::named(KEYS, "interface.theme");
 pub const INTERFACE_LANGUAGE: Key = Key::named(KEYS, "interface.language");
 
+pub const ADVANCED_SECTION: Key = Key::named(KEYS, "advanced.section");
+pub const ADVANCED_DEVELOPER_MODE: Key = Key::named(KEYS, "advanced.developerMode");
+pub const ADVANCED_DEVELOPER_MODE_HINT: Key = Key::named(KEYS, "advanced.developerModeHint");
+
 pub const THEME_SYSTEM: Key = Key::named(KEYS, "theme.system");
 pub const THEME_LIGHT: Key = Key::named(KEYS, "theme.light");
 pub const THEME_DARK: Key = Key::named(KEYS, "theme.dark");
@@ -60,6 +64,9 @@ pub const TOAST_INSTALLED_HINT: Key = Key::named(KEYS, "toast.installedHint");
 pub const MENU_VIETNAMESE: Key = Key::named(KEYS, "menu.vietnamese");
 pub const MENU_ENGLISH: Key = Key::named(KEYS, "menu.english");
 pub const MENU_OPEN: Key = Key::named(KEYS, "menu.open");
+pub const MENU_START_RECORDING: Key = Key::named(KEYS, "menu.startRecording");
+pub const MENU_STOP_RECORDING: Key = Key::named(KEYS, "menu.stopRecording");
+pub const MENU_SHOW_RECORDINGS: Key = Key::named(KEYS, "menu.showRecordings");
 
 pub fn tr(key: Key) -> &'static str {
     I18N.text(key)

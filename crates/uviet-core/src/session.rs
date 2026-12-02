@@ -153,12 +153,18 @@ impl Session {
         outcome
     }
 
-    fn shown(&self) -> String {
+    /// The engine's shown text: empty when it is not composing.
+    pub fn shown(&self) -> String {
         if self.is_composing() {
             self.engine.current_output_diff().to_string()
         } else {
             String::new()
         }
+    }
+
+    /// The engine's raw keys, for debug recordings.
+    pub fn raw_keys(&self) -> String {
+        self.engine.word_raw_string().to_string()
     }
 
     fn handle_char(&mut self, ch: char) -> Outcome {

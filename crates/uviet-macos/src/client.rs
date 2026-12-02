@@ -12,10 +12,14 @@ use objc2_foundation::{
     NSUInteger,
 };
 use uviet_core::Edit;
+use uviet_core::recording::{self, ClientState, TextRange};
 
 /// How far before the caret a direct-mode read looks for the word prefix.
 /// Longer words fall back to marked text rather than seed a fragment.
 const MAX_PREFIX_UTF16: NSUInteger = 64;
+
+/// How far before the caret the after-snapshot reads, in UTF-16 units.
+const AFTER_TEXT_UNITS: NSUInteger = 32;
 
 /// Apply the session's edits to the client in order.
 pub(super) fn apply_edits(client: &AnyObject, edits: &[Edit]) {
@@ -42,10 +46,44 @@ pub(super) fn selected_range(client: &AnyObject) -> Option<NSRange> {
     // SAFETY: the check above confirmed the client responds to
     // `selectedRange`, which returns an NSRange.
     let range: NSRange = unsafe { msg_send![client, selectedRange] };
+    usable_range(range)
+}
+
+/// The client's marked range when it reports a usable one.
+pub(super) fn marked_range(client: &AnyObject) -> Option<NSRange> {
+    if !responds(client, sel!(markedRange)) {
+        return None;
+    }
+    // SAFETY: the check above confirmed the client responds to
+    // `markedRange`, which returns an NSRange.
+    let range: NSRange = unsafe { msg_send![client, markedRange] };
+    usable_range(range)
+}
+
+fn usable_range(range: NSRange) -> Option<NSRange> {
     if range.location == NSNotFound as NSUInteger || range.length == NSNotFound as NSUInteger {
         return None;
     }
     Some(range)
+}
+
+/// Convert an NSRange into the recorder's platform-neutral range.
+pub(super) fn text_range(range: NSRange) -> TextRange {
+    TextRange {
+        start: range.location,
+        length: range.length,
+    }
+}
+
+/// The client's bundle identifier, when it reports one.
+pub(super) fn bundle_identifier(client: &AnyObject) -> Option<String> {
+    if !responds(client, sel!(bundleIdentifier)) {
+        return None;
+    }
+    // SAFETY: the check above confirmed the client responds to
+    // `bundleIdentifier`, which IMKTextInput declares as returning an NSString.
+    let identifier: Option<Retained<NSString>> = unsafe { msg_send![client, bundleIdentifier] };
+    identifier.map(|identifier| identifier.to_string())
 }
 
 /// The caret after inserting `inserted` characters at the client's own
@@ -53,7 +91,9 @@ pub(super) fn selected_range(client: &AnyObject) -> Option<NSRange> {
 /// reporting the field's nominal caret (0) when it does not support text
 /// access, so a reported position before the inserted text is not trusted.
 pub(super) fn caret_after_insert(client: &AnyObject, inserted: NSUInteger) -> Option<NSUInteger> {
-    inserted_caret(selected_range(client), inserted)
+    let reported = selected_range(client);
+    recording::edit_readback(reported.map(text_range));
+    inserted_caret(reported, inserted)
 }
 
 fn inserted_caret(reported: Option<NSRange>, inserted: NSUInteger) -> Option<NSUInteger> {
@@ -93,9 +133,37 @@ pub(super) fn read_prefix(client: &AnyObject, caret: NSUInteger) -> Option<Strin
     prefix_in_window(&chunk, range.length == MAX_PREFIX_UTF16).map(str::to_owned)
 }
 
+/// Up to `units` UTF-16 units of text before `caret`, when the client
+/// supports text access.
+pub(super) fn text_before(
+    client: &AnyObject,
+    caret: NSUInteger,
+    units: NSUInteger,
+) -> Option<String> {
+    let length = caret.min(units);
+    if length == 0 {
+        return Some(String::new());
+    }
+    text_in_range(client, NSRange::new(caret - length, length))
+}
+
+/// The client's state after a key, read for the recorder's `after` section.
+pub(super) fn client_state(client: &AnyObject) -> ClientState {
+    let selection = selected_range(client).map(text_range);
+    let composition = marked_range(client).map(text_range);
+    let text = selection.and_then(|range| text_before(client, range.start, AFTER_TEXT_UNITS));
+    ClientState {
+        selection,
+        composition,
+        text_before: text,
+    }
+}
+
 /// Replace `range` with `text` and leave the caret after the new text. An
 /// empty string deletes the range.
 pub(super) fn replace_range(client: &AnyObject, range: NSRange, text: &str) {
+    let replace = (range.location != NSNotFound as NSUInteger).then(|| text_range(range));
+    recording::edit_insert(text, replace);
     let string = NSString::from_str(text);
     // SAFETY: `client` is the IMKTextInput-conforming object InputMethodKit
     // passed to the controller, so it responds to
@@ -163,6 +231,7 @@ fn is_combining_mark(ch: char) -> bool {
 /// clears the marked range. AppKit draws marked text with its own underline;
 /// clients ignore `underlineStyle`, so only the clause segment is set.
 fn set_marked_text(client: &AnyObject, text: &str) {
+    recording::edit_compose(text);
     let string = NSString::from_str(text);
     let caret = string.len_utf16() as NSUInteger;
     // SAFETY: AppKit is linked, so it exports the attribute-name constant.

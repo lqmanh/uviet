@@ -70,6 +70,7 @@ pub struct Settings {
     pub toggle_shortcut: ToggleShortcut,
     pub theme: Theme,
     pub language: String,
+    pub developer_mode: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +85,7 @@ impl Default for Settings {
             toggle_shortcut: ToggleShortcut::default(),
             theme: Theme::System,
             language: "vi".to_owned(),
+            developer_mode: false,
         }
     }
 }
@@ -122,6 +124,24 @@ impl Settings {
             None => PathBuf::from(home?).join(".config"),
         };
         Some(base.join("uviet").join("settings.json"))
+    }
+
+    /// The state directory under `~/.local/state`, or under
+    /// `$XDG_STATE_HOME` when set. Debug recordings and, later, app logs
+    /// live there.
+    pub fn state_dir() -> Option<PathBuf> {
+        Self::state_dir_with(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+    }
+
+    pub fn state_dir_with(
+        state_home: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    ) -> Option<PathBuf> {
+        let base = match state_home.filter(|dir| !dir.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(home?).join(".local").join("state"),
+        };
+        Some(base.join("uviet"))
     }
 
     /// Read the settings file: a missing file is the defaults, so a fresh

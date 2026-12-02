@@ -5,6 +5,7 @@
 
 mod key;
 mod outcome;
+pub mod recording;
 mod seed;
 mod session;
 mod settings;
