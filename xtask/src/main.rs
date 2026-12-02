@@ -359,7 +359,7 @@ impl Mark {
 const MENU_TILE: f32 = 16.0;
 
 /// The glyph's share of its tile's height, in the app icon and the menu bar.
-const GLYPH_SHARE: f32 = 0.6;
+const GLYPH_SHARE: f32 = 0.55;
 /// The tile's corner radius as a share of its side, from Apple's icon grid.
 const CORNER: f32 = 185.4 / 824.0;
 

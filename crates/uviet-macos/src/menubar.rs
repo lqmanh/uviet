@@ -211,7 +211,7 @@ impl MenuCommands {
         }
         button.setToolTip(Some(&NSString::from_str(tr(MENU_RECORDING_HINT))));
         // AppKit's gap between image and title is fixed, so spaces pad the dot.
-        let dot = NSString::from_str(" ● ");
+        let dot = NSString::from_str(" ●");
         let font: Retained<AnyObject> = NSFont::systemFontOfSize(10.0).into();
         // #e34234, the logo's horn color.
         let color: Retained<AnyObject> = NSColor::colorWithSRGBRed_green_blue_alpha(
