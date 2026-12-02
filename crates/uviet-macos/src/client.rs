@@ -86,20 +86,19 @@ pub(super) fn bundle_identifier(client: &AnyObject) -> Option<String> {
     identifier.map(|identifier| identifier.to_string())
 }
 
-/// The caret after inserting `inserted` characters at the client's own
-/// caret, or `None` when the read-back is not believable. A client may keep
-/// reporting the field's nominal caret (0) when it does not support text
-/// access, so a reported position before the inserted text is not trusted.
-pub(super) fn caret_after_insert(client: &AnyObject, inserted: NSUInteger) -> Option<NSUInteger> {
+/// Whether the client's read-back after an insert at its own caret puts the
+/// caret at `expected`, right after the inserted text. Anything else means
+/// the position can't be trusted: a client stuck at the field's nominal
+/// caret (0), a stale report, or a field that rejected or changed the text.
+/// A selection starting there is the app's inline suggestion.
+pub(super) fn insert_confirmed(client: &AnyObject, expected: NSUInteger) -> bool {
     let reported = selected_range(client);
     recording::edit_readback(reported.map(text_range));
-    inserted_caret(reported, inserted)
+    caret_at(reported, expected)
 }
 
-fn inserted_caret(reported: Option<NSRange>, inserted: NSUInteger) -> Option<NSUInteger> {
-    reported
-        .filter(|range| range.length == 0 && range.location >= inserted)
-        .map(|range| range.location)
+fn caret_at(reported: Option<NSRange>, expected: NSUInteger) -> bool {
+    reported.is_some_and(|range| range.location == expected)
 }
 
 /// Whether a word can start in place at the start of the field. Some clients
@@ -262,7 +261,7 @@ pub(super) fn not_found_range() -> NSRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{inserted_caret, prefix_in_window, prefix_read_range, trailing_word};
+    use super::{caret_at, prefix_in_window, prefix_read_range, trailing_word};
     use objc2_foundation::NSRange;
 
     #[test]
@@ -297,14 +296,16 @@ mod tests {
     }
 
     #[test]
-    fn the_caret_after_an_insert_is_read_back_when_trustworthy() {
-        assert_eq!(inserted_caret(None, 1), None);
-        // A client stuck at the field's nominal caret 0 is not trusted.
-        assert_eq!(inserted_caret(Some(NSRange::new(0, 0)), 1), None);
-        // A real caret after the inserted text is.
-        assert_eq!(inserted_caret(Some(NSRange::new(6, 0)), 1), Some(6));
-        // A selection is not a caret.
-        assert_eq!(inserted_caret(Some(NSRange::new(6, 2)), 1), None);
+    fn an_insert_is_confirmed_only_by_the_expected_caret() {
+        assert!(!caret_at(None, 6));
+        // The caret right after the inserted text, or an inline suggestion
+        // selected from there.
+        assert!(caret_at(Some(NSRange::new(6, 0)), 6));
+        assert!(caret_at(Some(NSRange::new(6, 2)), 6));
+        // A nominal caret 0, a stale caret, or a rejected insert.
+        assert!(!caret_at(Some(NSRange::new(0, 0)), 6));
+        assert!(!caret_at(Some(NSRange::new(5, 3)), 6));
+        assert!(!caret_at(Some(NSRange::new(10, 0)), 11));
     }
 
     #[test]

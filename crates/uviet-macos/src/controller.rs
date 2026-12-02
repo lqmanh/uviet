@@ -12,7 +12,7 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
-    apply_edits, bundle_identifier, caret_after_insert, client_state, not_found_range, read_prefix,
+    apply_edits, bundle_identifier, client_state, insert_confirmed, not_found_range, read_prefix,
     replace_range, selected_range, text_range, writable_at_start,
 };
 use crate::event::{map_event, toggle_chord};
@@ -86,6 +86,8 @@ pub(crate) fn current_settings() -> Settings {
 struct DirectState {
     prefix: String,
     caret: NSUInteger,
+    /// The length of the app's inline suggestion selected at the caret.
+    suggestion: NSUInteger,
     /// The caret read back after an insert was not believable, so the next
     /// key leaves the written text alone and continues in marked text.
     untrusted: bool,
@@ -99,25 +101,30 @@ fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) 
     let length = utf16_len(&state.prefix);
     if length == 0 {
         // Nothing is tracked before the caret. Insert at the client's own
-        // caret, which can differ from the reported one, then read it back.
-        let inserted = utf16_len(text);
+        // caret, then confirm it landed where the tracked caret says.
+        let expected = state.caret + utf16_len(text);
         replace_range(client, not_found_range(), text);
-        match caret_after_insert(client, inserted) {
-            Some(caret) => state.caret = caret,
-            None => state.untrusted = true,
+        if insert_confirmed(client, expected) {
+            state.caret = expected;
+        } else {
+            state.untrusted = true;
         }
     } else {
         let start = state.caret - length;
-        replace_range(client, NSRange::new(start, length), text);
+        // The app may have selected an inline suggestion at the caret;
+        // typing over the word replaces both.
+        replace_range(client, NSRange::new(start, length + state.suggestion), text);
         state.caret = start + utf16_len(text);
     }
+    state.suggestion = 0;
     state.prefix = text.to_string();
 }
 
-/// Whether this key starts a fresh word: a selection always does, and a
-/// caret that moved invalidates the tracked composition.
+/// Whether this key starts a fresh word: no tracked word, or a caret that
+/// moved. A selection starting at the tracked caret is the app's inline
+/// suggestion, so it continues the word.
 fn needs_seed(state: Option<&DirectState>, range: NSRange) -> bool {
-    range.length != 0 || state.is_none_or(|state| state.caret != range.location)
+    state.is_none_or(|state| state.caret != range.location)
 }
 
 pub struct Ivars {
@@ -368,8 +375,13 @@ impl UVietInputController {
             self.ivars().direct.replace(Some(DirectState {
                 prefix,
                 caret: range.location,
+                suggestion: 0,
                 untrusted: false,
             }));
+        } else if let Some(state) = self.ivars().direct.borrow_mut().as_mut() {
+            // A selection at the tracked caret is the app's inline
+            // suggestion; the next rewrite replaces it too.
+            state.suggestion = range.length;
         }
 
         let outcome = self.ivars().session.borrow_mut().handle(key);
@@ -379,8 +391,8 @@ impl UVietInputController {
         consumed
     }
 
-    /// Fall back to marked text for this composition. The next key tries
-    /// direct rendering again.
+    /// Fall back to marked text for this composition. The rest of the word
+    /// stays marked; the next one tries direct rendering again.
     fn fall_back_to_marked(
         &self,
         client: &AnyObject,
@@ -550,15 +562,18 @@ mod tests {
         DirectState {
             prefix: String::new(),
             caret,
+            suggestion: 0,
             untrusted: false,
         }
     }
 
     #[test]
-    fn a_selection_or_moved_caret_starts_a_fresh_word() {
+    fn a_moved_caret_starts_a_fresh_word() {
         assert!(needs_seed(None, NSRange::new(0, 0)));
         assert!(!needs_seed(Some(&state(4)), NSRange::new(4, 0)));
+        // A selection starting at the tracked caret is the app's suggestion.
+        assert!(!needs_seed(Some(&state(4)), NSRange::new(4, 2)));
         assert!(needs_seed(Some(&state(4)), NSRange::new(5, 0)));
-        assert!(needs_seed(Some(&state(4)), NSRange::new(4, 2)));
+        assert!(needs_seed(Some(&state(4)), NSRange::new(5, 2)));
     }
 }
