@@ -67,6 +67,7 @@ pub const MENU_OPEN: Key = Key::named(KEYS, "menu.open");
 pub const MENU_START_RECORDING: Key = Key::named(KEYS, "menu.startRecording");
 pub const MENU_STOP_RECORDING: Key = Key::named(KEYS, "menu.stopRecording");
 pub const MENU_SHOW_RECORDINGS: Key = Key::named(KEYS, "menu.showRecordings");
+pub const MENU_RECORDING_HINT: Key = Key::named(KEYS, "menu.recordingHint");
 
 pub fn tr(key: Key) -> &'static str {
     I18N.text(key)

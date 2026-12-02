@@ -38,6 +38,7 @@
   "interface.theme": "Theme",
   "menu.english": "English",
   "menu.open": "Open UViet…",
+  "menu.recordingHint": "Recording · Option-click to stop",
   "menu.showRecordings": "Show saved recordings",
   "menu.startRecording": "Start debug recording",
   "menu.stopRecording": "Stop debug recording",

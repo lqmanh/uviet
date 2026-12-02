@@ -11,18 +11,18 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
-    NSWorkspace, NSWorkspaceOpenConfiguration,
+    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
+    NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSVariableStatusItemLength, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{
     NSAttributedString, NSBundle, NSDictionary, NSDistributedNotificationCenter, NSNotification,
     NSString, NSURL,
 };
 use uviet_i18n::{
-    MENU_ENGLISH, MENU_OPEN, MENU_SHOW_RECORDINGS, MENU_START_RECORDING, MENU_STOP_RECORDING,
-    MENU_VIETNAMESE, tr,
+    MENU_ENGLISH, MENU_OPEN, MENU_RECORDING_HINT, MENU_SHOW_RECORDINGS, MENU_START_RECORDING,
+    MENU_STOP_RECORDING, MENU_VIETNAMESE, tr,
 };
 
 use crate::controller::{current_settings, is_english, set_english};
@@ -137,6 +137,17 @@ define_class!(
                 self.refresh();
             }
         }
+
+        #[allow(non_snake_case)]
+        #[unsafe(method(menuWillOpen:))]
+        fn menuWillOpen(&self, menu: &NSMenu) {
+            let option = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option);
+            if option && recording::is_recording() {
+                menu.cancelTrackingWithoutAnimation();
+                recording::stop();
+                self.refresh();
+            }
+        }
     }
 );
 
@@ -195,9 +206,12 @@ impl MenuCommands {
         let button = &self.ivars().button;
         if !recording::is_recording() {
             button.setAttributedTitle(&NSAttributedString::new());
+            button.setToolTip(None);
             return;
         }
-        let dot = NSString::from_str("●");
+        button.setToolTip(Some(&NSString::from_str(tr(MENU_RECORDING_HINT))));
+        // AppKit's gap between image and title is fixed, so spaces pad the dot.
+        let dot = NSString::from_str(" ● ");
         let font: Retained<AnyObject> = NSFont::systemFontOfSize(10.0).into();
         // #e34234, the logo's horn color.
         let color: Retained<AnyObject> = NSColor::colorWithSRGBRed_green_blue_alpha(
