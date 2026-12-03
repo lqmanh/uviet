@@ -12,8 +12,8 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
-    apply_edits, bundle_identifier, client_state, insert_confirmed, not_found_range, read_prefix,
-    replace_range, selected_range, text_range, writable_at_start,
+    apply_edits, bundle_identifier, client_state, not_found_range, read_prefix, replace_range,
+    selected_range, text_range, writable_at_start,
 };
 use crate::event::{map_event, toggle_chord};
 use uviet_core::recording::{self, BoundaryEvent, FallbackReason};
@@ -81,50 +81,98 @@ pub(crate) fn current_settings() -> Settings {
     })
 }
 
-/// The text this controller wrote directly and the caret it expects after
-/// that text. `None` means no direct composition is being tracked.
+/// A directly rendered word. UViet's record is authoritative while the app
+/// may still be applying its edits late.
 struct DirectState {
-    prefix: String,
+    /// The text UViet last wrote, ending at `caret`; empty before the first
+    /// insert and after a boundary.
+    text: String,
+    /// The caret once every edit has been applied.
     caret: NSUInteger,
+    /// Carets UViet produced that the app may still report while it applies
+    /// edits late, oldest first.
+    pending: Vec<NSUInteger>,
+    /// Keys since the caret last reached `caret`.
+    lag: u32,
     /// The length of the app's inline suggestion selected at the caret.
     suggestion: NSUInteger,
-    /// The caret read back after an insert was not believable, so the next
-    /// key leaves the written text alone and continues in marked text.
-    untrusted: bool,
+}
+
+/// How many keys the app may stay behind before its caret is unreliable.
+const MAX_LAGGING_KEYS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaretPosition {
+    /// The caret is where every edit should leave it.
+    InSync,
+    /// The caret is one UViet produced while the app was still applying an
+    /// earlier edit.
+    Behind,
+    /// The caret is somewhere UViet did not put it.
+    Elsewhere,
+}
+
+impl DirectState {
+    /// Note an edit or passed-through key ending at `caret`.
+    fn advance(&mut self, caret: NSUInteger) {
+        if self.pending.last() != Some(&self.caret) {
+            self.pending.push(self.caret);
+        }
+        self.caret = caret;
+    }
+
+    fn position(&self, caret: NSUInteger) -> CaretPosition {
+        if caret == self.caret {
+            CaretPosition::InSync
+        } else if self.pending.contains(&caret) {
+            CaretPosition::Behind
+        } else {
+            CaretPosition::Elsewhere
+        }
+    }
 }
 
 fn utf16_len(text: &str) -> NSUInteger {
     text.encode_utf16().count()
 }
 
-fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) {
-    let length = utf16_len(&state.prefix);
-    if length == 0 {
-        // Nothing is tracked before the caret. Insert at the client's own
-        // caret, then confirm it landed where the tracked caret says.
-        let expected = state.caret + utf16_len(text);
-        replace_range(client, not_found_range(), text);
-        if insert_confirmed(client, expected) {
-            state.caret = expected;
-        } else {
-            state.untrusted = true;
-        }
-    } else {
-        let start = state.caret - length;
-        // The app may have selected an inline suggestion at the caret;
-        // typing over the word replaces both.
-        replace_range(client, NSRange::new(start, length + state.suggestion), text);
-        state.caret = start + utf16_len(text);
-    }
-    state.suggestion = 0;
-    state.prefix = text.to_string();
+/// The byte length of the longest common prefix of `a` and `b`, on a
+/// character boundary of both.
+fn common_prefix_len(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum()
 }
 
-/// Whether this key starts a fresh word: no tracked word, or a caret that
-/// moved. A selection starting at the tracked caret is the app's inline
-/// suggestion, so it continues the word.
-fn needs_seed(state: Option<&DirectState>, range: NSRange) -> bool {
-    state.is_none_or(|state| state.caret != range.location)
+fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) {
+    if state.text.is_empty() {
+        // An insert at the client's own caret also replaces a selection. By
+        // the time it is applied, earlier passed-through keys have been.
+        let expected = state.caret + utf16_len(text);
+        replace_range(client, not_found_range(), text);
+        state.advance(expected);
+    } else {
+        // Leave the unchanged start of the word alone. Some editors drop
+        // replacements that begin at the start of their text (x.com in Zen),
+        // and adding letters becomes a plain insert at the caret. The tail is
+        // always rewritten so the caret ends after the word.
+        let kept = common_prefix_len(&state.text, text);
+        let old_tail = &state.text[kept..];
+        let new_tail = &text[kept..];
+        let at = state.caret - utf16_len(old_tail);
+        // The app may have selected an inline suggestion at the caret;
+        // typing over the word replaces both.
+        replace_range(
+            client,
+            NSRange::new(at, utf16_len(old_tail) + state.suggestion),
+            new_tail,
+        );
+        state.advance(at + utf16_len(new_tail));
+    }
+    state.suggestion = 0;
+    state.text = text.to_string();
 }
 
 pub struct Ivars {
@@ -329,63 +377,94 @@ impl UVietInputController {
             self.record_key_end(client, false);
             return false;
         }
-        // The caret read back after the last insert was not believable, so no
-        // replacement range can be trusted. What is written stays as typed.
-        if self
-            .ivars()
-            .direct
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.untrusted)
-        {
-            return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
-        }
         let Some(range) = selected_range(client) else {
             return self.fall_back_to_marked(client, key, FallbackReason::CaretUnavailable);
         };
         recording::note_before_selection(text_range(range));
-        if needs_seed(self.ivars().direct.borrow().as_ref(), range) {
-            if range == NSRange::new(0, 0) && !writable_at_start(client) {
-                return self.fall_back_to_marked(client, key, FallbackReason::StartUnverified);
-            }
-            // Typing over a selection starts a fresh word: the first insert
-            // replaces the selection at the client's own caret, so there is
-            // no text before it to seed.
-            let prefix = if range.length == 0 {
-                let Some(prefix) = read_prefix(client, range.location) else {
-                    return self.fall_back_to_marked(client, key, FallbackReason::PrefixUnreadable);
-                };
-                recording::note_prefix(&prefix);
-                prefix
-            } else {
-                String::new()
-            };
-            let seeded = {
-                let mut session = self.ivars().session.borrow_mut();
-                if prefix.is_empty() {
-                    session.reset();
-                    true
-                } else {
-                    session.seed(&prefix)
+        let position = self
+            .ivars()
+            .direct
+            .borrow()
+            .as_ref()
+            .map(|state| state.position(range.location));
+        match position {
+            Some(CaretPosition::InSync) => {
+                let mut direct = self.ivars().direct.borrow_mut();
+                if let Some(state) = direct.as_mut() {
+                    state.pending.clear();
+                    state.lag = 0;
+                    state.suggestion = range.length;
                 }
-            };
-            if !seeded {
-                return self.fall_back_to_marked(client, key, FallbackReason::SeedRejected);
             }
-            self.ivars().direct.replace(Some(DirectState {
-                prefix,
-                caret: range.location,
-                suggestion: 0,
-                untrusted: false,
-            }));
-        } else if let Some(state) = self.ivars().direct.borrow_mut().as_mut() {
-            // A selection at the tracked caret is the app's inline
-            // suggestion; the next rewrite replaces it too.
-            state.suggestion = range.length;
+            Some(CaretPosition::Behind) => {
+                let too_far_behind = {
+                    let mut direct = self.ivars().direct.borrow_mut();
+                    direct.as_mut().is_some_and(|state| {
+                        state.lag += 1;
+                        state.suggestion = 0;
+                        state.lag >= MAX_LAGGING_KEYS
+                    })
+                };
+                if too_far_behind {
+                    return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
+                }
+            }
+            Some(CaretPosition::Elsewhere)
+                if self
+                    .ivars()
+                    .direct
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| !state.text.is_empty() && !state.pending.is_empty()) =>
+            {
+                return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
+            }
+            _ => {
+                // A new word, or one whose caret moved with no pending
+                // rewrite: reseed from the screen.
+                if range == NSRange::new(0, 0) && !writable_at_start(client) {
+                    return self.fall_back_to_marked(client, key, FallbackReason::StartUnverified);
+                }
+                // Typing over a selection starts a fresh word: the first
+                // insert replaces the selection at the client's own caret,
+                // so there is no text before it to seed.
+                let prefix = if range.length == 0 {
+                    let Some(prefix) = read_prefix(client, range.location) else {
+                        return self.fall_back_to_marked(
+                            client,
+                            key,
+                            FallbackReason::PrefixUnreadable,
+                        );
+                    };
+                    recording::note_prefix(&prefix);
+                    prefix
+                } else {
+                    String::new()
+                };
+                let seeded = {
+                    let mut session = self.ivars().session.borrow_mut();
+                    if prefix.is_empty() {
+                        session.reset();
+                        true
+                    } else {
+                        session.seed(&prefix)
+                    }
+                };
+                if !seeded {
+                    return self.fall_back_to_marked(client, key, FallbackReason::SeedRejected);
+                }
+                self.ivars().direct.replace(Some(DirectState {
+                    text: prefix,
+                    caret: range.location,
+                    pending: Vec::new(),
+                    lag: 0,
+                    suggestion: 0,
+                }));
+            }
         }
 
         let outcome = self.ivars().session.borrow_mut().handle(key);
-        self.apply_direct(client, &outcome);
+        self.apply_direct(client, &outcome, key.key);
         let consumed = outcome.disposition == Disposition::Consume;
         self.record_key_end(client, consumed);
         consumed
@@ -408,7 +487,7 @@ impl UVietInputController {
     /// Render a direct-mode outcome. Only the outcome's final commit may
     /// rewrite the tracked word and end tracking; a commit followed by more
     /// edits leaves the word as it is.
-    fn apply_direct(&self, client: &AnyObject, outcome: &Outcome) {
+    fn apply_direct(&self, client: &AnyObject, outcome: &Outcome, key: Key) {
         let mut direct = self.ivars().direct.borrow_mut();
         let Some(state) = direct.as_mut() else {
             return;
@@ -416,7 +495,7 @@ impl UVietInputController {
         for (index, edit) in outcome.edits.iter().enumerate() {
             match edit {
                 Edit::SetComposition(text) => {
-                    if text != &state.prefix {
+                    if text != &state.text {
                         replace_composition(client, state, text);
                     }
                 }
@@ -426,13 +505,23 @@ impl UVietInputController {
                     // other tone placement). Keep it unless this is the
                     // outcome's final commit.
                     let already_in_document =
-                        index + 1 != outcome.edits.len() && !state.prefix.is_empty();
-                    if !already_in_document && text != &state.prefix {
+                        index + 1 != outcome.edits.len() && !state.text.is_empty();
+                    if !already_in_document && text != &state.text {
                         replace_composition(client, state, text);
                     }
-                    state.prefix.clear();
+                    state.text.clear();
                 }
             }
+        }
+        let boundary = outcome.disposition == Disposition::Pass
+            && matches!(key, Key::Char(ch) if ch == ' ' || ch.is_ascii_punctuation());
+        if boundary {
+            // The boundary is already in the document: keep tracking so the
+            // next word starts from this position instead of stale text.
+            state.advance(state.caret + 1);
+            state.text.clear();
+            state.suggestion = 0;
+            return;
         }
         let committed = matches!(outcome.edits.last(), Some(Edit::CommitText(_)));
         if committed || outcome.disposition == Disposition::Pass {
@@ -555,25 +644,27 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DirectState, needs_seed};
-    use objc2_foundation::{NSRange, NSUInteger};
+    use super::{CaretPosition, DirectState};
+    use objc2_foundation::NSUInteger;
 
     fn state(caret: NSUInteger) -> DirectState {
         DirectState {
-            prefix: String::new(),
+            text: String::new(),
             caret,
+            pending: Vec::new(),
+            lag: 0,
             suggestion: 0,
-            untrusted: false,
         }
     }
 
     #[test]
-    fn a_moved_caret_starts_a_fresh_word() {
-        assert!(needs_seed(None, NSRange::new(0, 0)));
-        assert!(!needs_seed(Some(&state(4)), NSRange::new(4, 0)));
-        // A selection starting at the tracked caret is the app's suggestion.
-        assert!(!needs_seed(Some(&state(4)), NSRange::new(4, 2)));
-        assert!(needs_seed(Some(&state(4)), NSRange::new(5, 0)));
-        assert!(needs_seed(Some(&state(4)), NSRange::new(5, 2)));
+    fn a_caret_is_expected_pending_or_elsewhere() {
+        let mut state = state(4);
+        assert_eq!(state.position(4), CaretPosition::InSync);
+        assert_eq!(state.position(5), CaretPosition::Elsewhere);
+        state.pending = vec![3, 4];
+        assert_eq!(state.position(3), CaretPosition::Behind);
+        // The latest expected caret wins even when it is also pending.
+        assert_eq!(state.position(4), CaretPosition::InSync);
     }
 }

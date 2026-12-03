@@ -86,21 +86,6 @@ pub(super) fn bundle_identifier(client: &AnyObject) -> Option<String> {
     identifier.map(|identifier| identifier.to_string())
 }
 
-/// Whether the client's read-back after an insert at its own caret puts the
-/// caret at `expected`, right after the inserted text. Anything else means
-/// the position can't be trusted: a client stuck at the field's nominal
-/// caret (0), a stale report, or a field that rejected or changed the text.
-/// A selection starting there is the app's inline suggestion.
-pub(super) fn insert_confirmed(client: &AnyObject, expected: NSUInteger) -> bool {
-    let reported = selected_range(client);
-    recording::edit_readback(reported.map(text_range));
-    caret_at(reported, expected)
-}
-
-fn caret_at(reported: Option<NSRange>, expected: NSUInteger) -> bool {
-    reported.is_some_and(|range| range.location == expected)
-}
-
 /// Whether a word can start in place at the start of the field. Some clients
 /// answer caret 0 without supporting text access; an empty field, or text
 /// after the caret that can be read, shows the caret is real.
@@ -261,8 +246,7 @@ pub(super) fn not_found_range() -> NSRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{caret_at, prefix_in_window, prefix_read_range, trailing_word};
-    use objc2_foundation::NSRange;
+    use super::{prefix_in_window, prefix_read_range, trailing_word};
 
     #[test]
     fn trailing_word_stops_at_boundaries() {
@@ -293,19 +277,6 @@ mod tests {
         assert_eq!(bounds(10), Some((0, 10)));
         assert_eq!(bounds(64), Some((0, 64)));
         assert_eq!(bounds(100), Some((36, 64)));
-    }
-
-    #[test]
-    fn an_insert_is_confirmed_only_by_the_expected_caret() {
-        assert!(!caret_at(None, 6));
-        // The caret right after the inserted text, or an inline suggestion
-        // selected from there.
-        assert!(caret_at(Some(NSRange::new(6, 0)), 6));
-        assert!(caret_at(Some(NSRange::new(6, 2)), 6));
-        // A nominal caret 0, a stale caret, or a rejected insert.
-        assert!(!caret_at(Some(NSRange::new(0, 0)), 6));
-        assert!(!caret_at(Some(NSRange::new(5, 3)), 6));
-        assert!(!caret_at(Some(NSRange::new(10, 0)), 11));
     }
 
     #[test]
