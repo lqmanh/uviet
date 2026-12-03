@@ -20,7 +20,7 @@
   "general.relaxedCodaHint": "`g`/`h` for `ng`/`nh`: `măg`, `đìh`",
   "general.section": "General",
   "general.shortcut": "Toggle shortcut",
-  "general.shortcutHint": "Switches between Vietnamese and English",
+  "general.shortcutHint": "Vietnamese ↔ English",
   "general.typingMethod": "Typing method",
   "im.install": "Install",
   "im.installed": "v{{version}} installed",
@@ -47,5 +47,5 @@
   "theme.light": "Light",
   "theme.system": "System",
   "toast.installed": "UViet installed",
-  "toast.installedHint": "Add it under System Settings → Keyboard → Input Sources."
+  "toast.installedHint": "Add it in System Settings → Keyboard → Input Sources → Edit…"
 }

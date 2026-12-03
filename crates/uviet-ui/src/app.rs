@@ -596,14 +596,12 @@ fn advanced_section(p: &Paint, k: &rune_kit::Kit, title: &str, open: bool, rows:
         .a11y_hidden()
         .child(text(title).font(type_::SECTION).color(p.t.text_secondary))
         .child(icon(arrow, 12.0).color(p.t.text_secondary));
-    // The padding enlarges the hit target; the reduced margin keeps the
-    // title aligned with the other section headers.
     let header = row()
         .key("header")
+        .w_full()
         .min_h(32.0)
         .center_y()
-        .px(space::S2)
-        .ml(space::S1)
+        .px(space::S3)
         .radius(radius::SM)
         .hover(p.t.hover)
         .press(p.t.press)

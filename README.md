@@ -32,8 +32,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for boundaries and invariants.
 
 - Per-app language selection
 - Macros
-- Automated E2E tests
 - Move seeding, which rebuilds a session from a word already in the document, to uvie-rs
 - Rewrite earlier words once a later word shows the sentence is English (`this is a test`, `didn't`)
-- Language hint support
-- Debug mode
+- Guess each sentence's language with Apple's NaturalLanguage and pass it to uvie's context hint
