@@ -441,20 +441,21 @@ impl UVietInputController {
                 } else {
                     String::new()
                 };
-                let seeded = {
+                let text = {
                     let mut session = self.ivars().session.borrow_mut();
                     if prefix.is_empty() {
                         session.reset();
-                        true
+                        prefix
+                    } else if session.seed(&prefix) {
+                        prefix
                     } else {
-                        session.seed(&prefix)
+                        // The engine cannot replay the existing word: compose
+                        // from the caret directly instead of marked text.
+                        String::new()
                     }
                 };
-                if !seeded {
-                    return self.fall_back_to_marked(client, key, FallbackReason::SeedRejected);
-                }
                 self.ivars().direct.replace(Some(DirectState {
-                    text: prefix,
+                    text,
                     caret: range.location,
                     pending: Vec::new(),
                     lag: 0,

@@ -81,7 +81,6 @@ pub enum FallbackReason {
     CaretUntrusted,
     StartUnverified,
     PrefixUnreadable,
-    SeedRejected,
 }
 
 /// A session boundary, recorded without a key record.
@@ -492,7 +491,20 @@ fn create_file(dir: &Path, stem: &str) -> io::Result<File> {
 
 fn key_name(key: Key) -> String {
     match key {
-        Key::Char(ch) => ch.to_string(),
+        Key::Char(ch) => match ch {
+            '\t' => "tab".to_owned(),
+            '\u{F700}' => "up".to_owned(),
+            '\u{F701}' => "down".to_owned(),
+            '\u{F702}' => "left".to_owned(),
+            '\u{F703}' => "right".to_owned(),
+            '\u{F728}' => "forward_delete".to_owned(),
+            '\u{F729}' => "home".to_owned(),
+            '\u{F72B}' => "end".to_owned(),
+            '\u{F72C}' => "page_up".to_owned(),
+            '\u{F72D}' => "page_down".to_owned(),
+            '\u{F700}'..='\u{F8FF}' => format!("U+{:04X}", ch as u32),
+            _ => ch.to_string(),
+        },
         Key::Backspace => "backspace".to_owned(),
         Key::Escape => "escape".to_owned(),
         Key::Return => "return".to_owned(),
