@@ -77,6 +77,7 @@ pub enum Render {
 pub enum FallbackReason {
     CaretUnavailable,
     CaretUntrusted,
+    CaretStuck,
 }
 
 /// A session boundary, recorded without a key record.

@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -43,6 +44,24 @@ thread_local! {
     /// The last valid settings and the mtime they were read from, shared by
     /// every controller: IMK runs them all on the main thread.
     static SETTINGS: RefCell<Option<(Settings, Option<SystemTime>)>> = const { RefCell::new(None) };
+
+    /// Apps that reported caret 0 after UViet wrote text, so their views
+    /// cannot take direct edits at the caret. Never cleared: one app can
+    /// host both a terminal and normal fields, and the flag only affects
+    /// words starting at caret 0.
+    static STUCK_CARETS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn mark_caret_stuck(app: Option<&str>) {
+    if let Some(app) = app {
+        STUCK_CARETS.with(|apps| {
+            apps.borrow_mut().insert(app.to_owned());
+        });
+    }
+}
+
+fn caret_is_stuck(app: Option<&str>) -> bool {
+    app.is_some_and(|app| STUCK_CARETS.with(|apps| apps.borrow().contains(app)))
 }
 
 /// The last valid settings, re-read when the file has changed. An invalid
@@ -412,6 +431,7 @@ impl UVietInputController {
         let Some(range) = selected_range(client) else {
             return self.fall_back_to_marked(client, key, FallbackReason::CaretUnavailable);
         };
+        let app = self.app_identifier(client);
         recording::note_before_selection(text_range(range));
         // Shows whether the screen still matches the tracked word, which the
         // caret alone can't.
@@ -419,6 +439,22 @@ impl UVietInputController {
             && let Some(text) = recorded_text_before(client, range.location)
         {
             recording::note_before_text(&text);
+        }
+        // The app still reports a caret 0 that UViet produced, so it never
+        // moved past the point a direct edit should have reached. Type the
+        // rest as marked text, and remember the app so the next word starts
+        // marked.
+        let caret_stuck = range.length == 0
+            && range.location == 0
+            && self
+                .ivars()
+                .direct
+                .borrow()
+                .as_ref()
+                .is_some_and(|state| state.pending.contains(&0));
+        if caret_stuck {
+            mark_caret_stuck(app.as_deref());
+            return self.fall_back_to_marked(client, key, FallbackReason::CaretStuck);
         }
         let position = self
             .ivars()
@@ -466,6 +502,11 @@ impl UVietInputController {
             }
             Some(CaretPosition::Elsewhere) if rebased => {}
             _ => {
+                // An app that keeps its caret at 0 cannot render a direct
+                // replacement at the word's end; start it as marked text.
+                if range.length == 0 && range.location == 0 && caret_is_stuck(app.as_deref()) {
+                    return self.fall_back_to_marked(client, key, FallbackReason::CaretStuck);
+                }
                 // A new word, or one whose caret moved: reseed from the
                 // screen. Typing over a selection starts a fresh word: the
                 // first insert replaces the selection at the client's own
