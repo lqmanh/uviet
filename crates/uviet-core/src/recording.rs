@@ -77,7 +77,6 @@ pub enum Render {
 pub enum FallbackReason {
     CaretUnavailable,
     CaretUntrusted,
-    StartUnverified,
     PrefixUnreadable,
 }
 
@@ -164,6 +163,8 @@ struct Before {
     selection: Option<TextRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_before: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -310,6 +311,16 @@ pub fn begin_key(key: Key) {
 pub fn note_before_selection(selection: TextRange) {
     with_pending(|record| {
         record.before.get_or_insert_with(Before::default).selection = Some(selection);
+    });
+}
+
+/// Note the text before the caret when the key arrived.
+pub fn note_before_text(text: &str) {
+    with_pending(|record| {
+        record
+            .before
+            .get_or_insert_with(Before::default)
+            .text_before = Some(text.to_owned());
     });
 }
 

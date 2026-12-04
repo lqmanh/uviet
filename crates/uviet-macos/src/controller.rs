@@ -12,8 +12,8 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
-    apply_edits, bundle_identifier, client_state, not_found_range, read_prefix, replace_range,
-    selected_range, text_range, writable_at_start,
+    apply_edits, bundle_identifier, client_state, not_found_range, read_prefix,
+    recorded_text_before, replace_range, selected_range, text_range,
 };
 use crate::event::{map_event, toggle_chord};
 use crate::recording as mac_recording;
@@ -132,6 +132,18 @@ impl DirectState {
             CaretPosition::Elsewhere
         }
     }
+
+    /// Rebase the tracked word at `caret` when `prefix` still ends with it.
+    fn rebase(&mut self, prefix: &str, caret: NSUInteger, suggestion: NSUInteger) -> bool {
+        if !prefix.ends_with(&self.text) {
+            return false;
+        }
+        self.caret = caret;
+        self.pending.clear();
+        self.lag = 0;
+        self.suggestion = suggestion;
+        true
+    }
 }
 
 fn utf16_len(text: &str) -> NSUInteger {
@@ -146,6 +158,39 @@ fn common_prefix_len(a: &str, b: &str) -> usize {
         .take_while(|(x, y)| x == y)
         .map(|(ch, _)| ch.len_utf8())
         .sum()
+}
+
+enum RebaseOutcome {
+    Rebased,
+    Unreadable,
+    Mismatch,
+}
+
+impl RebaseOutcome {
+    /// The fallback reason when rebasing failed.
+    fn fallback_reason(self) -> Option<FallbackReason> {
+        match self {
+            Self::Rebased => None,
+            Self::Unreadable => Some(FallbackReason::PrefixUnreadable),
+            Self::Mismatch => Some(FallbackReason::CaretUntrusted),
+        }
+    }
+}
+
+fn rebase_to_prefix(
+    client: &AnyObject,
+    state: &mut DirectState,
+    caret: NSUInteger,
+    suggestion: NSUInteger,
+) -> RebaseOutcome {
+    let Some(prefix) = read_prefix(client, caret) else {
+        return RebaseOutcome::Unreadable;
+    };
+    if state.rebase(&prefix, caret, suggestion) {
+        RebaseOutcome::Rebased
+    } else {
+        RebaseOutcome::Mismatch
+    }
 }
 
 fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) {
@@ -382,6 +427,13 @@ impl UVietInputController {
             return self.fall_back_to_marked(client, key, FallbackReason::CaretUnavailable);
         };
         recording::note_before_selection(text_range(range));
+        // Shows whether the screen still matches the tracked word, which the
+        // caret alone can't.
+        if recording::is_buffering()
+            && let Some(text) = recorded_text_before(client, range.location)
+        {
+            recording::note_before_text(&text);
+        }
         let position = self
             .ivars()
             .direct
@@ -418,27 +470,33 @@ impl UVietInputController {
                     .as_ref()
                     .is_some_and(|state| !state.text.is_empty() && !state.pending.is_empty()) =>
             {
-                return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
+                let fallback = {
+                    let mut direct = self.ivars().direct.borrow_mut();
+                    direct
+                        .as_mut()
+                        .map_or(Some(FallbackReason::CaretUntrusted), |state| {
+                            rebase_to_prefix(client, state, range.location, range.length)
+                                .fallback_reason()
+                        })
+                };
+                if let Some(reason) = fallback {
+                    return self.fall_back_to_marked(client, key, reason);
+                }
             }
             _ => {
                 // A new word, or one whose caret moved with no pending
                 // rewrite: reseed from the screen.
-                if range == NSRange::new(0, 0) && !writable_at_start(client) {
-                    return self.fall_back_to_marked(client, key, FallbackReason::StartUnverified);
-                }
                 // Typing over a selection starts a fresh word: the first
                 // insert replaces the selection at the client's own caret,
                 // so there is no text before it to seed.
+                // An unreadable prefix is usually a stale caret (BB's first
+                // key after focus): start fresh at the app's own caret.
                 let prefix = if range.length == 0 {
-                    let Some(prefix) = read_prefix(client, range.location) else {
-                        return self.fall_back_to_marked(
-                            client,
-                            key,
-                            FallbackReason::PrefixUnreadable,
-                        );
-                    };
-                    recording::note_prefix(&prefix);
-                    prefix
+                    let prefix = read_prefix(client, range.location);
+                    if let Some(prefix) = &prefix {
+                        recording::note_prefix(prefix);
+                    }
+                    prefix.unwrap_or_default()
                 } else {
                     String::new()
                 };
@@ -663,5 +721,32 @@ mod tests {
         assert_eq!(state.position(3), CaretPosition::Behind);
         // The latest expected caret wins even when it is also pending.
         assert_eq!(state.position(4), CaretPosition::InSync);
+    }
+
+    #[test]
+    fn a_matching_prefix_rebases_the_tracked_word() {
+        let mut state = state(4);
+        state.text = "word".to_owned();
+        state.pending = vec![3, 4];
+        state.lag = 2;
+        state.suggestion = 1;
+
+        assert!(!state.rebase("wordy", 9, 0));
+        assert_eq!(state.caret, 4);
+        assert_eq!(state.pending, vec![3, 4]);
+        assert_eq!(state.lag, 2);
+        assert_eq!(state.suggestion, 1);
+        assert_eq!(state.text, "word");
+
+        assert!(state.rebase("a word", 10, 2));
+        assert_eq!(state.caret, 10);
+        assert!(state.pending.is_empty());
+        assert_eq!(state.lag, 0);
+        assert_eq!(state.suggestion, 2);
+        assert_eq!(state.text, "word");
+
+        state.text.clear();
+        assert!(state.rebase("anything", 12, 0));
+        assert_eq!(state.caret, 12);
     }
 }

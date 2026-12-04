@@ -8,8 +8,7 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::sel;
 use objc2_app_kit::NSMarkedClauseSegmentAttributeName;
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSInteger, NSNotFound, NSNumber, NSRange, NSString,
-    NSUInteger,
+    NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSRange, NSString, NSUInteger,
 };
 use uviet_core::Edit;
 use uviet_core::recording::{self, ClientState, TextRange};
@@ -18,8 +17,8 @@ use uviet_core::recording::{self, ClientState, TextRange};
 /// Longer words fall back to marked text rather than seed a fragment.
 const MAX_PREFIX_UTF16: NSUInteger = 64;
 
-/// How far before the caret the after-snapshot reads, in UTF-16 units.
-const AFTER_TEXT_UNITS: NSUInteger = 32;
+/// How far before the caret recordings read, in UTF-16 units.
+const RECORDED_TEXT_UNITS: NSUInteger = 32;
 
 /// Apply the session's edits to the client in order.
 pub(super) fn apply_edits(client: &AnyObject, edits: &[Edit]) {
@@ -86,19 +85,6 @@ pub(super) fn bundle_identifier(client: &AnyObject) -> Option<String> {
     identifier.map(|identifier| identifier.to_string())
 }
 
-/// Whether a word can start in place at the start of the field. Some clients
-/// answer caret 0 without supporting text access; an empty field, or text
-/// after the caret that can be read, shows the caret is real.
-pub(super) fn writable_at_start(client: &AnyObject) -> bool {
-    if !responds(client, sel!(length)) {
-        return false;
-    }
-    // SAFETY: the check above confirmed the client responds to `length`,
-    // which IMKTextInput declares as returning an NSInteger.
-    let length: NSInteger = unsafe { msg_send![client, length] };
-    length == 0 || text_in_range(client, NSRange::new(0, 1)).is_some()
-}
-
 /// The range to read before `caret`, or None at the start of the field.
 /// A zero-length window has nothing before it, and most apps decline that
 /// read, so asking would turn the first word into marked text.
@@ -131,11 +117,16 @@ pub(super) fn text_before(
     text_in_range(client, NSRange::new(caret - length, length))
 }
 
+/// The text before `caret`, read for the recorder.
+pub(super) fn recorded_text_before(client: &AnyObject, caret: NSUInteger) -> Option<String> {
+    text_before(client, caret, RECORDED_TEXT_UNITS)
+}
+
 /// The client's state after a key, read for the recorder's `after` section.
 pub(super) fn client_state(client: &AnyObject) -> ClientState {
     let selection = selected_range(client).map(text_range);
     let composition = marked_range(client).map(text_range);
-    let text = selection.and_then(|range| text_before(client, range.start, AFTER_TEXT_UNITS));
+    let text = selection.and_then(|range| recorded_text_before(client, range.start));
     ClientState {
         selection,
         composition,
