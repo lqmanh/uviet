@@ -1,7 +1,6 @@
 use crate::key::{Key, KeyEvent};
 use crate::outcome::{Disposition, Edit, Outcome};
 use uvie::diff::Diffable;
-use uvie::syllable::MAX_WORD_LEN;
 use uvie::{InputMethod, UltraFastViEngine};
 
 /// `Default` is Telex with the English dictionary override on and every
@@ -28,9 +27,6 @@ impl Default for Config {
         }
     }
 }
-
-/// A Backspace drains at most one word's raw keys, uvie's bound.
-const MAX_BACKSPACE_DRAIN: usize = MAX_WORD_LEN;
 
 /// One client's composition session.
 pub struct Session {
@@ -64,15 +60,28 @@ impl Session {
 
     /// Prime the session with text that is already in the client: replay
     /// its canonical keystrokes and require the engine to render that text,
-    /// or the same spelling with its tone on another vowel. Returns false
-    /// and leaves the session empty when the text cannot be replayed, so a
-    /// seed never half-applies.
+    /// or the same spelling with its tone on another vowel. An open horn
+    /// run that renders differently is retried with one horn key per vowel.
+    /// Returns false and leaves the session empty when the text cannot be
+    /// replayed, so a seed never half-applies.
     pub fn seed(&mut self, text: &str) -> bool {
-        self.engine.reset_diff();
-        self.seeded = false;
-        let Some(keys) = crate::seed::keystrokes(text, self.engine.input_method()) else {
+        let method = self.engine.input_method();
+        let Some(keys) = crate::seed::keystrokes(text, method) else {
+            self.reset();
             return false;
         };
+        if self.try_seed(text, &keys) {
+            return true;
+        }
+        let per_vowel = crate::seed::keystrokes_per_vowel_horn(text, method);
+        per_vowel.is_some_and(|per_vowel| per_vowel != keys && self.try_seed(text, &per_vowel))
+    }
+
+    /// Reset and replay `keys`; true when the engine renders `text`, with
+    /// the tone on either vowel.
+    fn try_seed(&mut self, text: &str, keys: &str) -> bool {
+        self.engine.reset_diff();
+        self.seeded = false;
         for ch in keys.chars() {
             self.engine.feed_diff(ch);
         }
@@ -185,25 +194,26 @@ impl Session {
             // finish() on an empty composition is exactly that bare reset.
             return self.finish();
         }
-        // A raw key that renders nothing produces an empty diff, so keep
-        // popping until the visible word changes or the word is gone.
-        let mut diff = self.engine.backspace_diff();
-        let mut drained = 0;
-        while diff.0 == 0
-            && diff.1.is_empty()
-            && self.is_composing()
-            && drained < MAX_BACKSPACE_DRAIN
-        {
-            diff = self.engine.backspace_diff();
-            drained += 1;
-        }
-        if !self.is_composing() {
+        let mut rest = self.shown();
+        rest.pop();
+        if rest.is_empty() {
+            self.reset();
             return Outcome {
                 edits: vec![Edit::SetComposition(String::new())],
                 disposition: Disposition::Consume,
             };
         }
-        self.set_composition()
+        // Reread the shorter word so the next key edits it, the same way
+        // direct rendering picks up a word from the screen.
+        let edit = if self.seed(&rest) {
+            Edit::SetComposition(rest)
+        } else {
+            Edit::CommitText(rest)
+        };
+        Outcome {
+            edits: vec![edit],
+            disposition: Disposition::Consume,
+        }
     }
 
     fn handle_escape(&mut self) -> Outcome {

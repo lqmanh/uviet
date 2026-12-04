@@ -44,9 +44,13 @@ impl Screen {
         outcome.disposition == Disposition::Consume
     }
 
+    /// Types `text` key by key; `\x08` is Backspace.
     fn type_text(&mut self, session: &mut Session, text: &str) {
         for ch in text.chars() {
-            let key = KeyEvent::char(ch);
+            let key = match ch {
+                '\x08' => KeyEvent::new(Key::Backspace),
+                _ => KeyEvent::char(ch),
+            };
             let outcome = session.handle(key);
             self.apply(&outcome, key);
         }
@@ -188,31 +192,25 @@ fn return_commits_with_newline_boundary_and_passes() {
 }
 
 #[test]
-fn backspace_edits_or_passes_through() {
-    let key = KeyEvent::new(Key::Backspace);
-
-    let mut s = Session::new(Config::default());
-    let mut screen = Screen::new();
-    screen.type_text(&mut s, "vie");
-    let outcome = s.handle(key);
-    assert_consumed(&outcome);
-    screen.apply(&outcome, key);
-    assert_eq!(screen.marked, "vi");
-
-    // "aow" renders "ao": the 'w' produced no glyph, so the first
-    // Backspace keeps draining until the visible word changes.
-    let mut s = Session::new(Config::default());
-    let mut screen = Screen::new();
-    screen.type_text(&mut s, "aow");
-    assert_eq!(screen.marked, "ao");
-    let outcome = s.handle(key);
-    assert_consumed(&outcome);
-    screen.apply(&outcome, key);
-    assert_eq!(screen.marked, "a");
+fn backspace_deletes_one_character_or_passes_through() {
+    for (typed, expected) in [
+        ("vie\x08", "vi"),
+        // "aow" renders "ao": Backspace drops the visible "o", not the raw "w".
+        ("aow\x08", "a"),
+        // The rest is reread, so a tone key still edits it.
+        ("vieetj\x08s", "viế"),
+        ("tieengs\x08f", "tiền"),
+        // "vieetjx" shows its raw keys; "vieetj" can't be reread, so it is
+        // kept as plain text and "a" starts a new word.
+        ("vieetjx\x08a", "vieetja"),
+    ] {
+        let mut s = Session::new(Config::default());
+        assert_eq!(feed(&mut s, typed), expected, "{typed:?}");
+    }
 
     // Nothing composing: the key belongs to the client.
     let mut s = Session::new(Config::default());
-    let outcome = s.handle(key);
+    let outcome = s.handle(KeyEvent::new(Key::Backspace));
     assert_passed(&outcome);
     assert!(outcome.edits.is_empty(), "no synthetic edits: {outcome:?}");
 }
@@ -523,6 +521,8 @@ fn seed_then_typing_edits_the_seeded_word() {
         // The adapter seeds only the prefix ending at the caret; `x`
         // tones "hu" itself and leaves "yền" outside.
         (InputMethod::Telex, "hu", Key::Char('x'), "hũ"),
+        // An open "ươ" needs one horn key per vowel to replay.
+        (InputMethod::Telex, "đượ", Key::Char('s'), "đướ"),
     ] {
         let mut session = seeded(config(method), word);
         assert_edit(

@@ -54,6 +54,17 @@ type Spelling = Vec<(char, Option<Modifier>)>;
 /// horn key, and the tone key goes last: `được` becomes `dduowcj` in Telex
 /// and `d9uo7c5` in VNI.
 pub(crate) fn keystrokes(text: &str, method: InputMethod) -> Option<String> {
+    keystrokes_with(text, method, false)
+}
+
+/// The same text with one horn key per vowel. The shared horn key replays
+/// an open `ươ` as `uơ` (a valid rhyme, as in thuở), so seeding `đượ`
+/// needs the per-vowel spelling.
+pub(crate) fn keystrokes_per_vowel_horn(text: &str, method: InputMethod) -> Option<String> {
+    keystrokes_with(text, method, true)
+}
+
+fn keystrokes_with(text: &str, method: InputMethod, per_vowel_horn: bool) -> Option<String> {
     if text.is_empty() {
         return None;
     }
@@ -88,8 +99,9 @@ pub(crate) fn keystrokes(text: &str, method: InputMethod) -> Option<String> {
                 keys.push(base);
                 match modifier {
                     Some(Modifier::Horn) => {
-                        // One horn key covers a whole run, so `ươ` replays
-                        // as `uow`, not `uwow`.
+                        if per_vowel_horn {
+                            keys.push(modifier_key(Modifier::Horn, base, method));
+                        }
                         let mut j = i + 1;
                         while let Some(&Item::Vietnamese(Decoded {
                             base: next_base,
@@ -103,9 +115,14 @@ pub(crate) fn keystrokes(text: &str, method: InputMethod) -> Option<String> {
                                 return None;
                             }
                             keys.push(next_base);
+                            if per_vowel_horn {
+                                keys.push(modifier_key(Modifier::Horn, next_base, method));
+                            }
                             j += 1;
                         }
-                        keys.push(modifier_key(Modifier::Horn, base, method));
+                        if !per_vowel_horn {
+                            keys.push(modifier_key(Modifier::Horn, base, method));
+                        }
                         i = j;
                     }
                     Some(other) => {
