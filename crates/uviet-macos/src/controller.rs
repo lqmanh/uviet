@@ -516,8 +516,8 @@ impl UVietInputController {
             }
             Some(CaretPosition::Elsewhere) if rebased => {}
             _ => {
-                // An app that keeps its caret at 0 cannot render a direct
-                // replacement at the word's end; start it as marked text.
+                // Already-flagged app: start every new word as marked text; without
+                // this, the pending check above fires only after the first letter goes direct.
                 if range.length == 0 && range.location == 0 && caret_is_stuck(app.as_deref()) {
                     return self.fall_back_to_marked(client, key, FallbackReason::CaretStuck);
                 }
@@ -528,11 +528,9 @@ impl UVietInputController {
                 // unreadable prefix is usually a stale caret (BB's first key
                 // after focus): start fresh at the app's own caret.
                 //
-                // After a shortcut the reported caret can be stale (Slack
-                // reports the old caret after Select All until the next
-                // edit), so start fresh at the app's own caret too. A
-                // shortcut pressed mid-word therefore ends that word:
-                // `vie`, Cmd+B, `ngs` gives `viengs`.
+                // A shortcut can leave a stale caret, so start fresh: no list
+                // covers app-defined shortcuts; a miss loses the first letter
+                // or turns a tone key into a letter (`ho`, Cmd+C, `f` gives `hof`).
                 let prefix = if after_shortcut {
                     None
                 } else {

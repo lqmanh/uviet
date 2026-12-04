@@ -2,7 +2,7 @@
   "advanced.developerMode": "Developer mode",
   "advanced.developerModeHint": "Tools for developing and debugging",
   "advanced.recentKeys": "Recent keys",
-  "advanced.recentKeysHint": "Kept in memory",
+  "advanced.recentKeysHint": "Kept in memory until saved",
   "advanced.recentKeysOff": "Off",
   "advanced.section": "Advanced",
   "app.tagline": "Vietnamese input method",

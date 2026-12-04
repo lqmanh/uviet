@@ -215,10 +215,10 @@ pub fn configure(settings: &Settings, started: impl FnOnce() -> String) {
     RECENT_KEYS.with(|cell| {
         let mut slot = cell.borrow_mut();
         match limit {
-            Some(limit) => match slot.as_mut() {
-                Some(buffer) => buffer.set_limit(limit),
-                None => *slot = Some(RecentKeys::new(limit, started())),
-            },
+            Some(limit) => {
+                slot.get_or_insert_with(|| RecentKeys::new(limit, started()))
+                    .set_limit(limit);
+            }
             None => *slot = None,
         }
     });
@@ -228,12 +228,9 @@ pub fn is_buffering() -> bool {
     RECENT_KEYS.with(|cell| cell.borrow().is_some())
 }
 
+/// An activation alone records a boundary, so count keys, not lines.
 pub fn has_records() -> bool {
-    RECENT_KEYS.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .is_some_and(|buffer| !buffer.lines.is_empty())
-    })
+    RECENT_KEYS.with(|cell| cell.borrow().as_ref().is_some_and(|buffer| buffer.keys > 0))
 }
 
 /// Save the buffered keys to a new file, then restart at `next_started`.
