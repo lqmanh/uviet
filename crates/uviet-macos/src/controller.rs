@@ -115,7 +115,8 @@ struct DirectState {
     pending: Vec<NSUInteger>,
     /// Keys since the caret last reached `caret`.
     lag: u32,
-    /// The length of the app's inline suggestion selected at the caret.
+    /// The length of the selection at the caret, an app's inline suggestion
+    /// or the user's own, which the next edit replaces.
     suggestion: NSUInteger,
     /// When `caret` last moved.
     advanced_at: Instant,
@@ -213,8 +214,8 @@ fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) 
         let old_tail = &state.text[kept..];
         let new_tail = &text[kept..];
         let at = state.caret - utf16_len(old_tail);
-        // The app may have selected an inline suggestion at the caret;
-        // typing over the word replaces both.
+        // Text may be selected at the caret (an inline suggestion, or the
+        // user's selection); typing over the word replaces both.
         replace_range(
             client,
             NSRange::new(at, utf16_len(old_tail) + state.suggestion),
@@ -508,20 +509,16 @@ impl UVietInputController {
                     return self.fall_back_to_marked(client, key, FallbackReason::CaretStuck);
                 }
                 // A new word, or one whose caret moved: reseed from the
-                // screen. Typing over a selection starts a fresh word: the
-                // first insert replaces the selection at the client's own
-                // caret, so there is no text before it to seed. An
+                // screen. Typing over a selection continues the word before
+                // it, as deleting the selection first would; the first edit
+                // also replaces the selection, like an inline suggestion. An
                 // unreadable prefix is usually a stale caret (BB's first key
                 // after focus): start fresh at the app's own caret.
-                let prefix = if range.length == 0 {
-                    let prefix = read_prefix(client, range.location);
-                    if let Some(prefix) = &prefix {
-                        recording::note_prefix(prefix);
-                    }
-                    prefix.unwrap_or_default()
-                } else {
-                    String::new()
-                };
+                let prefix = read_prefix(client, range.location);
+                if let Some(prefix) = &prefix {
+                    recording::note_prefix(prefix);
+                }
+                let prefix = prefix.unwrap_or_default();
                 let text = {
                     let mut session = self.ivars().session.borrow_mut();
                     if prefix.is_empty() {
@@ -540,7 +537,7 @@ impl UVietInputController {
                     caret: range.location,
                     pending: Vec::new(),
                     lag: 0,
-                    suggestion: 0,
+                    suggestion: range.length,
                     advanced_at: Instant::now(),
                 }));
             }
