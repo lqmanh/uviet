@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
@@ -98,10 +98,17 @@ struct DirectState {
     lag: u32,
     /// The length of the app's inline suggestion selected at the caret.
     suggestion: NSUInteger,
+    /// When `caret` last moved.
+    advanced_at: Instant,
 }
 
 /// How many keys the app may stay behind before its caret is unreliable.
 const MAX_LAGGING_KEYS: u32 = 3;
+
+/// How long a pending caret still means the app is catching up. Apps apply
+/// edits within milliseconds; later, keys UViet never saw moved it there
+/// (Terminal's arrows), or the app dropped part of an edit.
+const CATCH_UP_WINDOW: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaretPosition {
@@ -121,12 +128,15 @@ impl DirectState {
             self.pending.push(self.caret);
         }
         self.caret = caret;
+        self.advanced_at = Instant::now();
     }
 
-    fn position(&self, caret: NSUInteger) -> CaretPosition {
+    fn position(&self, caret: NSUInteger, now: Instant) -> CaretPosition {
         if caret == self.caret {
             CaretPosition::InSync
-        } else if self.pending.contains(&caret) {
+        } else if self.pending.contains(&caret)
+            && now.duration_since(self.advanced_at) < CATCH_UP_WINDOW
+        {
             CaretPosition::Behind
         } else {
             CaretPosition::Elsewhere
@@ -160,37 +170,13 @@ fn common_prefix_len(a: &str, b: &str) -> usize {
         .sum()
 }
 
-enum RebaseOutcome {
-    Rebased,
-    Unreadable,
-    Mismatch,
-}
-
-impl RebaseOutcome {
-    /// The fallback reason when rebasing failed.
-    fn fallback_reason(self) -> Option<FallbackReason> {
-        match self {
-            Self::Rebased => None,
-            Self::Unreadable => Some(FallbackReason::PrefixUnreadable),
-            Self::Mismatch => Some(FallbackReason::CaretUntrusted),
-        }
-    }
-}
-
 fn rebase_to_prefix(
     client: &AnyObject,
     state: &mut DirectState,
     caret: NSUInteger,
     suggestion: NSUInteger,
-) -> RebaseOutcome {
-    let Some(prefix) = read_prefix(client, caret) else {
-        return RebaseOutcome::Unreadable;
-    };
-    if state.rebase(&prefix, caret, suggestion) {
-        RebaseOutcome::Rebased
-    } else {
-        RebaseOutcome::Mismatch
-    }
+) -> bool {
+    read_prefix(client, caret).is_some_and(|prefix| state.rebase(&prefix, caret, suggestion))
 }
 
 fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) {
@@ -439,7 +425,23 @@ impl UVietInputController {
             .direct
             .borrow()
             .as_ref()
-            .map(|state| state.position(range.location));
+            .map(|state| state.position(range.location, Instant::now()));
+        // At a caret UViet didn't produce, the word continues only if the
+        // screen still ends with it (the app shifted text before it, like a
+        // BB mention chip). Otherwise the caret moved by keys the app never
+        // passed on (Terminal's arrows and Backspace), so reseed from the
+        // screen. A selection is always the user's and starts a fresh word.
+        let rebased = position == Some(CaretPosition::Elsewhere)
+            && range.length == 0
+            && self
+                .ivars()
+                .direct
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|state| {
+                    !state.text.is_empty()
+                        && rebase_to_prefix(client, state, range.location, range.length)
+                });
         match position {
             Some(CaretPosition::InSync) => {
                 let mut direct = self.ivars().direct.borrow_mut();
@@ -462,35 +464,14 @@ impl UVietInputController {
                     return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
                 }
             }
-            // A lagging app never reports a selection; only the user makes
-            // one, so typing over it starts a fresh word below.
-            Some(CaretPosition::Elsewhere)
-                if range.length == 0
-                    && self.ivars().direct.borrow().as_ref().is_some_and(|state| {
-                        !state.text.is_empty() && !state.pending.is_empty()
-                    }) =>
-            {
-                let fallback = {
-                    let mut direct = self.ivars().direct.borrow_mut();
-                    direct
-                        .as_mut()
-                        .map_or(Some(FallbackReason::CaretUntrusted), |state| {
-                            rebase_to_prefix(client, state, range.location, range.length)
-                                .fallback_reason()
-                        })
-                };
-                if let Some(reason) = fallback {
-                    return self.fall_back_to_marked(client, key, reason);
-                }
-            }
+            Some(CaretPosition::Elsewhere) if rebased => {}
             _ => {
-                // A new word, or one whose caret moved with no pending
-                // rewrite: reseed from the screen.
-                // Typing over a selection starts a fresh word: the first
-                // insert replaces the selection at the client's own caret,
-                // so there is no text before it to seed.
-                // An unreadable prefix is usually a stale caret (BB's first
-                // key after focus): start fresh at the app's own caret.
+                // A new word, or one whose caret moved: reseed from the
+                // screen. Typing over a selection starts a fresh word: the
+                // first insert replaces the selection at the client's own
+                // caret, so there is no text before it to seed. An
+                // unreadable prefix is usually a stale caret (BB's first key
+                // after focus): start fresh at the app's own caret.
                 let prefix = if range.length == 0 {
                     let prefix = read_prefix(client, range.location);
                     if let Some(prefix) = &prefix {
@@ -519,6 +500,7 @@ impl UVietInputController {
                     pending: Vec::new(),
                     lag: 0,
                     suggestion: 0,
+                    advanced_at: Instant::now(),
                 }));
             }
         }
@@ -699,7 +681,9 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaretPosition, DirectState};
+    use std::time::Instant;
+
+    use super::{CATCH_UP_WINDOW, CaretPosition, DirectState};
     use objc2_foundation::NSUInteger;
 
     fn state(caret: NSUInteger) -> DirectState {
@@ -709,18 +693,24 @@ mod tests {
             pending: Vec::new(),
             lag: 0,
             suggestion: 0,
+            advanced_at: Instant::now(),
         }
     }
 
     #[test]
     fn a_caret_is_expected_pending_or_elsewhere() {
         let mut state = state(4);
-        assert_eq!(state.position(4), CaretPosition::InSync);
-        assert_eq!(state.position(5), CaretPosition::Elsewhere);
+        let now = state.advanced_at;
+        assert_eq!(state.position(4, now), CaretPosition::InSync);
+        assert_eq!(state.position(5, now), CaretPosition::Elsewhere);
         state.pending = vec![3, 4];
-        assert_eq!(state.position(3), CaretPosition::Behind);
+        assert_eq!(state.position(3, now), CaretPosition::Behind);
         // The latest expected caret wins even when it is also pending.
-        assert_eq!(state.position(4), CaretPosition::InSync);
+        assert_eq!(state.position(4, now), CaretPosition::InSync);
+        // Long after the last edit, a pending caret is no longer lag.
+        let later = now + CATCH_UP_WINDOW;
+        assert_eq!(state.position(3, later), CaretPosition::Elsewhere);
+        assert_eq!(state.position(4, later), CaretPosition::InSync);
     }
 
     #[test]
