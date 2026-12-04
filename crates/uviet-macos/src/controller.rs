@@ -462,13 +462,13 @@ impl UVietInputController {
                     return self.fall_back_to_marked(client, key, FallbackReason::CaretUntrusted);
                 }
             }
+            // A lagging app never reports a selection; only the user makes
+            // one, so typing over it starts a fresh word below.
             Some(CaretPosition::Elsewhere)
-                if self
-                    .ivars()
-                    .direct
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|state| !state.text.is_empty() && !state.pending.is_empty()) =>
+                if range.length == 0
+                    && self.ivars().direct.borrow().as_ref().is_some_and(|state| {
+                        !state.text.is_empty() && !state.pending.is_empty()
+                    }) =>
             {
                 let fallback = {
                     let mut direct = self.ivars().direct.borrow_mut();
