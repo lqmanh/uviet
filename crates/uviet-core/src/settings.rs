@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::session::Config;
 use uvie::InputMethod;
@@ -57,6 +57,26 @@ pub enum Theme {
     Dark,
 }
 
+pub const RECENT_KEYS_MIN: u32 = 100;
+pub const RECENT_KEYS_MAX: u32 = 1_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Developer {
+    pub enabled: bool,
+    /// Number of keys to keep in memory; `None` turns the buffer off.
+    #[serde(deserialize_with = "deserialize_recent_keys")]
+    pub recent_keys: Option<u32>,
+}
+
+fn deserialize_recent_keys<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let keys = Option::<i64>::deserialize(deserializer)?;
+    Ok(keys.map(|keys| keys.clamp(i64::from(RECENT_KEYS_MIN), i64::from(RECENT_KEYS_MAX)) as u32))
+}
+
 /// The settings document. `Default` is the daily-driver config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,7 +90,7 @@ pub struct Settings {
     pub toggle_shortcut: ToggleShortcut,
     pub theme: Theme,
     pub language: String,
-    pub developer_mode: bool,
+    pub developer: Developer,
 }
 
 impl Default for Settings {
@@ -85,7 +105,7 @@ impl Default for Settings {
             toggle_shortcut: ToggleShortcut::default(),
             theme: Theme::System,
             language: "vi".to_owned(),
-            developer_mode: false,
+            developer: Developer::default(),
         }
     }
 }
@@ -127,8 +147,7 @@ impl Settings {
     }
 
     /// The state directory under `~/.local/state`, or under
-    /// `$XDG_STATE_HOME` when set. Debug recordings and, later, app logs
-    /// live there.
+    /// `$XDG_STATE_HOME` when set.
     pub fn state_dir() -> Option<PathBuf> {
         Self::state_dir_with(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
     }
@@ -165,9 +184,8 @@ impl Settings {
         serde_json::from_str(raw)
     }
 
-    /// Write the document to `path` atomically: a temp file in the same
-    /// directory, then a rename, so a reader never sees a half-written
-    /// file. Creates the directory when missing.
+    /// Write the document to `path` atomically, so a reader never sees a
+    /// half-written file; creates the directory when missing.
     pub fn write_to(&self, path: &Path) -> Result<(), SettingsError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(SettingsError::Io)?;

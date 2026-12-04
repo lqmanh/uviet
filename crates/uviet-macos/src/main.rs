@@ -9,10 +9,8 @@ fn main() {
     let mtm = MainThreadMarker::new().expect("the input method must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
 
-    // Links the controller class into this binary and registers it with
-    // the Objective-C runtime: objc2 registers define_class! classes
-    // lazily, and InputMethodKit looks the class up by the plist's
-    // InputMethodServerControllerClass when a client connects.
+    // objc2 registers define_class! classes lazily, and InputMethodKit looks
+    // this class up by the plist's class name, so register it here.
     let _controller_class = UVietInputController::class();
 
     let bundle = NSBundle::mainBundle();

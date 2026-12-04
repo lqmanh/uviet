@@ -16,10 +16,11 @@ use crate::client::{
     selected_range, text_range, writable_at_start,
 };
 use crate::event::{map_event, toggle_chord};
+use crate::recording as mac_recording;
 use uviet_core::recording::{self, BoundaryEvent, FallbackReason};
 
 /// The language is global, shared by every client: English passes every
-/// key through, Vietnamese composes. Per-app memory replaces it in slice 4.
+/// key through, Vietnamese composes.
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_english() -> bool {
@@ -58,6 +59,7 @@ pub(crate) fn current_settings() -> Settings {
         }
         match Settings::read() {
             Ok(settings) => {
+                recording::configure(&settings, mac_recording::timestamp);
                 let changed = {
                     let cached = cache.borrow();
                     cached
@@ -154,10 +156,9 @@ fn replace_composition(client: &AnyObject, state: &mut DirectState, text: &str) 
         replace_range(client, not_found_range(), text);
         state.advance(expected);
     } else {
-        // Leave the unchanged start of the word alone. Some editors drop
-        // replacements that begin at the start of their text (x.com in Zen),
-        // and adding letters becomes a plain insert at the caret. The tail is
-        // always rewritten so the caret ends after the word.
+        // Some editors drop replacements that begin at the start of their text
+        // (x.com in Zen), so leave the unchanged start and rewrite the tail to
+        // move the caret to the word's end.
         let kept = common_prefix_len(&state.text, text);
         let old_tail = &state.text[kept..];
         let new_tail = &text[kept..];
@@ -331,8 +332,8 @@ impl UVietInputController {
         })
     }
 
-    /// The client app identifier, read once per activation. A recording can
-    /// start mid-activation, so the first key reads it then.
+    /// The client app identifier, read once per activation. The buffer can
+    /// turn on mid-activation, so the first key reads it then.
     fn app_identifier(&self, client: &AnyObject) -> Option<String> {
         let mut cached = self.ivars().app.borrow_mut();
         if cached.is_none() {
@@ -343,7 +344,7 @@ impl UVietInputController {
 
     /// Finish a recorded key from the session's current state.
     fn record_key_end(&self, client: &AnyObject, consumed: bool) {
-        if !recording::is_recording() {
+        if !recording::is_buffering() {
             return;
         }
         let app = self.app_identifier(client);
@@ -560,9 +561,6 @@ impl UVietInputController {
         if *self.ivars().settings.borrow() == settings {
             return;
         }
-        if !settings.developer_mode {
-            recording::stop();
-        }
         uviet_i18n::set_language(&settings.language);
         self.ivars()
             .session
@@ -579,13 +577,13 @@ impl UVietInputController {
         let tracked = self.ivars().direct.borrow().is_some();
         let had_marked = !tracked;
         let active =
-            recording::is_recording() && (tracked || self.ivars().session.borrow().is_composing());
+            recording::is_buffering() && (tracked || self.ivars().session.borrow().is_composing());
         let outcome = self.ivars().session.borrow_mut().finish();
         self.ivars().direct.replace(None);
         let mut committed = None;
         if had_marked && let Some(client) = client {
             apply_edits(client, &outcome.edits);
-            if recording::is_recording() {
+            if recording::is_buffering() {
                 committed = outcome.edits.iter().find_map(|edit| match edit {
                     Edit::CommitText(text) if !text.is_empty() => Some(text.clone()),
                     _ => None,
@@ -607,15 +605,13 @@ impl UVietInputController {
         self.guarded(client, (), || self.finish_session(client, boundary));
     }
 
-    /// Every IMK entry point runs through this: a Rust panic must never
-    /// unwind into Objective-C. On panic the session is discarded, any
-    /// stale marked range is cleared best effort, and `default` is
-    /// returned (the key passes through, the session ends).
+    /// Every IMK entry point runs through this: a Rust panic must never unwind
+    /// into Objective-C, so a panic discards the session and returns `default`.
     fn guarded<T>(&self, client: Option<&AnyObject>, default: T, body: impl FnOnce() -> T) -> T {
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(value) => value,
             Err(payload) => {
-                if recording::is_recording() {
+                if recording::is_buffering() {
                     recording::record_panic(panic_message(payload.as_ref()));
                 }
                 let had_marked = self.ivars().direct.borrow().is_none();

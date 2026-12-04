@@ -1,18 +1,18 @@
-//! Host-neutral debug recordings: one JSON line per key or session
-//! boundary, flushed as it is written so a crash keeps the records up to
-//! the last event.
+//! Host-neutral recent-key buffer for debug recordings: one JSON line per
+//! key or session boundary, kept in memory until the menu saves it.
 //!
-//! The recording state and the file writer live here. Platforms translate
-//! their client APIs into [`ClientState`] / [`TextRange`] and call the hooks;
-//! this module never touches a platform API. Every function must run on the
-//! same (main) thread, so the state is thread-local.
+//! Platforms translate their client APIs into [`ClientState`] /
+//! [`TextRange`] and call the hooks; this module never touches a platform
+//! API. Every function must run on the same (main) thread, so the state is
+//! thread-local.
 //!
 //! The format is version 1; text offsets are UTF-16 code units, as the
 //! client reports them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -21,11 +21,9 @@ use serde::{Serialize, Serializer};
 use crate::{Key, Settings};
 
 thread_local! {
-    /// The active recording; every hook runs on the platform's one thread.
-    static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
-    /// The platform's hook for a recording stopped by a write error, so it
-    /// can update its own UI.
-    static ERROR_HANDLER: Cell<Option<fn()>> = const { Cell::new(None) };
+    /// The active recent-key buffer; every hook runs on the platform's one
+    /// thread.
+    static RECENT_KEYS: RefCell<Option<RecentKeys>> = const { RefCell::new(None) };
 }
 
 /// A text range in UTF-16 code units, as the client reports it, serialized
@@ -104,22 +102,19 @@ pub enum EditRecord {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         replace: Option<TextRange>,
-        /// The selection the client reported after an insert at its own
-        /// caret: outer `None` omits the field, inner `None` is `null`.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        readback: Option<Option<TextRange>>,
     },
     Compose {
         text: String,
     },
 }
 
-/// One JSON line. `kind` is the serializer tag.
+/// One JSON line, discriminated by `kind`.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Record<'a> {
     Header {
         format: u32,
+        started: &'a str,
         uviet: &'a str,
         uvie: EngineInfo,
         os: OsInfo<'a>,
@@ -189,9 +184,17 @@ struct OsInfo<'a> {
     version: &'a str,
 }
 
-struct Recording {
-    file: File,
+struct BufferedLine {
+    key: bool,
+    text: String,
+}
+
+struct RecentKeys {
+    limit: usize,
+    lines: VecDeque<BufferedLine>,
+    keys: usize,
     started: Instant,
+    started_wall: String,
     pending: Option<KeyRecord>,
 }
 
@@ -200,58 +203,92 @@ pub fn directory() -> Option<PathBuf> {
     Settings::state_dir().map(|dir| dir.join("recordings"))
 }
 
-/// Set the platform's hook for a recording stopped by a write error.
-pub fn set_error_handler(handler: fn()) {
-    ERROR_HANDLER.with(|cell| cell.set(Some(handler)));
+/// Apply the developer settings to the buffer, emptying it when buffering
+/// turns off. `started` is called only when a new buffer starts.
+pub fn configure(settings: &Settings, started: impl FnOnce() -> String) {
+    let limit = settings
+        .developer
+        .recent_keys
+        .filter(|_| settings.developer.enabled)
+        .map(|keys| keys as usize);
+    RECENT_KEYS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        match limit {
+            Some(limit) => match slot.as_mut() {
+                Some(buffer) => buffer.set_limit(limit),
+                None => *slot = Some(RecentKeys::new(limit, started())),
+            },
+            None => *slot = None,
+        }
+    });
 }
 
-/// Start a recording in the state directory. `file_stem` names the file;
-/// the platform supplies it from its own local clock. A failure leaves
-/// recording off and is reported on stderr.
-pub fn start(
+pub fn is_buffering() -> bool {
+    RECENT_KEYS.with(|cell| cell.borrow().is_some())
+}
+
+pub fn has_records() -> bool {
+    RECENT_KEYS.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|buffer| !buffer.lines.is_empty())
+    })
+}
+
+/// Save the buffered keys to a new file, then restart at `next_started`.
+pub fn save(
     file_stem: &str,
     uviet_version: &str,
     os_name: &str,
     os_version: &str,
     settings: &Settings,
-) {
-    RECORDING.with(|cell| {
+    next_started: impl FnOnce() -> String,
+) -> io::Result<PathBuf> {
+    let Some(dir) = directory() else {
+        return Err(io::Error::other("no home directory"));
+    };
+    RECENT_KEYS.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if slot.is_some() {
-            return;
-        }
-        let Some(dir) = directory() else {
-            eprintln!("UViet: cannot start recording: no home directory");
-            return;
+        let Some(buffer) = slot.as_mut() else {
+            return Err(io::Error::other("recent keys are off"));
         };
-        match Recording::create(
-            &dir,
-            file_stem,
-            uviet_version,
-            os_name,
-            os_version,
-            settings,
-        ) {
-            Ok(recording) => *slot = Some(recording),
-            Err(error) => eprintln!("UViet: cannot start recording: {error}"),
+        let (file, path) = create_file(&dir, file_stem)?;
+        let mut file = BufWriter::new(file);
+        write_record(
+            &mut file,
+            &Record::Header {
+                format: 1,
+                started: &buffer.started_wall,
+                uviet: uviet_version,
+                uvie: EngineInfo {
+                    version: env!("UVIE_VERSION"),
+                    source: env!("UVIE_SOURCE"),
+                },
+                os: OsInfo {
+                    name: os_name,
+                    version: os_version,
+                },
+                settings,
+            },
+        )?;
+        for line in &buffer.lines {
+            file.write_all(line.text.as_bytes())?;
+            file.write_all(b"\n")?;
         }
-    });
-}
-
-pub fn stop() {
-    RECORDING.with(|cell| {
-        cell.borrow_mut().take();
-    });
-}
-
-pub fn is_recording() -> bool {
-    RECORDING.with(|cell| cell.borrow().is_some())
+        file.flush()?;
+        buffer.lines.clear();
+        buffer.keys = 0;
+        buffer.pending = None;
+        buffer.started = Instant::now();
+        buffer.started_wall = next_started();
+        Ok(path)
+    })
 }
 
 /// Open the key record. It performs no client reads of its own.
 pub fn begin_key(key: Key) {
-    with_recording(|recording| {
-        recording.pending = Some(KeyRecord {
+    with_buffer(|buffer| {
+        buffer.pending = Some(KeyRecord {
             t: 0,
             app: None,
             key: key_name(key),
@@ -266,7 +303,6 @@ pub fn begin_key(key: Key) {
             },
             consumed: false,
         });
-        Ok(())
     });
 }
 
@@ -307,18 +343,7 @@ pub fn edit_insert(text: &str, replace: Option<TextRange>) {
         record.edits.push(EditRecord::Insert {
             text: text.to_owned(),
             replace,
-            readback: None,
         });
-    });
-}
-
-/// Attach the selection the client reported after an insert at its own
-/// caret. `None` is written as `null`.
-pub fn edit_readback(selection: Option<TextRange>) {
-    with_pending(|record| {
-        if let Some(EditRecord::Insert { readback, .. }) = record.edits.last_mut() {
-            *readback = Some(selection);
-        }
     });
 }
 
@@ -340,11 +365,11 @@ pub fn end_key(
     shown: String,
     after: Option<ClientState>,
 ) {
-    with_recording(|recording| {
-        let Some(mut record) = recording.pending.take() else {
-            return Ok(());
+    with_buffer(|buffer| {
+        let Some(mut record) = buffer.pending.take() else {
+            return;
         };
-        record.t = recording.elapsed_ms();
+        record.t = buffer.elapsed_ms();
         record.app = app;
         record.engine = Engine { raw, shown };
         record.consumed = consumed;
@@ -353,116 +378,104 @@ pub fn end_key(
         } else {
             None
         };
-        recording.write_record(&Record::Key(record))
+        buffer.push(&Record::Key(record));
     });
 }
 
-/// Record a settings change while recording.
+/// Record a settings change while buffering.
 pub fn settings(settings: &Settings) {
-    with_recording(|recording| {
-        let t = recording.elapsed_ms();
-        recording.write_record(&Record::Settings { t, settings })
+    with_buffer(|buffer| {
+        let t = buffer.elapsed_ms();
+        buffer.push(&Record::Settings { t, settings });
     });
 }
 
 /// Record a session boundary, with the text the session committed.
 pub fn boundary(event: BoundaryEvent, committed: Option<&str>) {
-    with_recording(|recording| {
-        recording.pending = None;
-        let t = recording.elapsed_ms();
-        recording.write_record(&Record::Boundary {
+    with_buffer(|buffer| {
+        buffer.pending = None;
+        let t = buffer.elapsed_ms();
+        buffer.push(&Record::Boundary {
             t,
             event,
             committed: committed.map(str::to_owned),
-        })
+        });
     });
 }
 
 /// Record a panic caught by the host, dropping any half-built key record.
 pub fn record_panic(message: Option<String>) {
-    with_recording(|recording| {
-        recording.pending = None;
-        let t = recording.elapsed_ms();
-        recording.write_record(&Record::Panic { t, message })
+    with_buffer(|buffer| {
+        buffer.pending = None;
+        let t = buffer.elapsed_ms();
+        buffer.push(&Record::Panic { t, message });
     });
 }
 
 fn with_pending(body: impl FnOnce(&mut KeyRecord)) {
-    with_recording(|recording| {
-        if let Some(record) = &mut recording.pending {
+    with_buffer(|buffer| {
+        if let Some(record) = &mut buffer.pending {
             body(record);
         }
-        Ok(())
     });
 }
 
-fn with_recording(body: impl FnOnce(&mut Recording) -> io::Result<()>) {
-    let failed = RECORDING.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let Some(recording) = slot.as_mut() else {
-            return false;
-        };
-        match body(recording) {
-            Ok(()) => false,
-            Err(error) => {
-                eprintln!("UViet: recording stopped: {error}");
-                *slot = None;
-                true
-            }
+fn with_buffer(body: impl FnOnce(&mut RecentKeys)) {
+    RECENT_KEYS.with(|cell| {
+        if let Some(buffer) = cell.borrow_mut().as_mut() {
+            body(buffer);
         }
     });
-    if failed {
-        ERROR_HANDLER.with(|cell| {
-            if let Some(handler) = cell.get() {
-                handler();
-            }
-        });
-    }
 }
 
-impl Recording {
-    fn create(
-        dir: &Path,
-        file_stem: &str,
-        uviet_version: &str,
-        os_name: &str,
-        os_version: &str,
-        settings: &Settings,
-    ) -> io::Result<Self> {
-        let file = create_file(dir, file_stem)?;
-        let mut recording = Self {
-            file,
+impl RecentKeys {
+    fn new(limit: usize, started_wall: String) -> Self {
+        Self {
+            limit,
+            lines: VecDeque::with_capacity(limit),
+            keys: 0,
             started: Instant::now(),
+            started_wall,
             pending: None,
-        };
-        recording.write_record(&Record::Header {
-            format: 1,
-            uviet: uviet_version,
-            uvie: EngineInfo {
-                version: env!("UVIE_VERSION"),
-                source: env!("UVIE_SOURCE"),
-            },
-            os: OsInfo {
-                name: os_name,
-                version: os_version,
-            },
-            settings,
-        })?;
-        Ok(recording)
+        }
+    }
+
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.trim();
     }
 
     fn elapsed_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
 
-    fn write_record<T: Serialize>(&mut self, record: &T) -> io::Result<()> {
-        serde_json::to_writer(&mut self.file, record).map_err(io::Error::other)?;
-        self.file.write_all(b"\n")?;
-        self.file.flush()
+    fn push(&mut self, record: &Record<'_>) {
+        let key = matches!(record, Record::Key(_));
+        let Ok(text) = serde_json::to_string(record) else {
+            return;
+        };
+        if key {
+            self.keys += 1;
+        }
+        self.lines.push_back(BufferedLine { key, text });
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.keys > self.limit || self.lines.len() > self.limit * 2 {
+            if self.lines.pop_front().is_some_and(|line| line.key) {
+                self.keys -= 1;
+            }
+        }
     }
 }
 
-fn create_file(dir: &Path, stem: &str) -> io::Result<File> {
+fn write_record<T: Serialize>(file: &mut impl Write, record: &T) -> io::Result<()> {
+    serde_json::to_writer(&mut *file, record).map_err(io::Error::other)?;
+    file.write_all(b"\n")
+}
+
+fn create_file(dir: &Path, stem: &str) -> io::Result<(File, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     for attempt in 0..100 {
         let name = match attempt {
@@ -478,7 +491,7 @@ fn create_file(dir: &Path, stem: &str) -> io::Result<File> {
             options.mode(0o600);
         }
         match options.open(&path) {
-            Ok(file) => return Ok(file),
+            Ok(file) => return Ok((file, path)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -509,5 +522,71 @@ fn key_name(key: Key) -> String {
         Key::Escape => "escape".to_owned(),
         Key::Return => "return".to_owned(),
         Key::Other => "other".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoundaryEvent, Engine, KeyRecord, RecentKeys, Record, Render};
+
+    fn contains(buffer: &RecentKeys, needle: &str) -> bool {
+        buffer.lines.iter().any(|line| line.text.contains(needle))
+    }
+
+    fn key(t: u64) -> Record<'static> {
+        Record::Key(KeyRecord {
+            t,
+            app: None,
+            key: format!("k{t}"),
+            before: None,
+            render: Render::Direct,
+            fallback: None,
+            edits: Vec::new(),
+            after: None,
+            engine: Engine {
+                raw: String::new(),
+                shown: String::new(),
+            },
+            consumed: false,
+        })
+    }
+
+    fn event(t: u64) -> Record<'static> {
+        Record::Boundary {
+            t,
+            event: BoundaryEvent::Activate,
+            committed: None,
+        }
+    }
+
+    #[test]
+    fn the_buffer_counts_keys_and_caps_all_records() {
+        let mut buffer = RecentKeys::new(4, "start".to_owned());
+        for record in [
+            event(0),
+            key(0),
+            event(1),
+            key(1),
+            event(2),
+            key(2),
+            key(3),
+            key(4),
+        ] {
+            buffer.push(&record);
+        }
+        assert_eq!(buffer.keys, 4);
+        assert_eq!(buffer.lines.len(), 6);
+        assert!(!contains(&buffer, "\"t\":0"));
+        assert!(contains(&buffer, "\"kind\":\"boundary\",\"t\":1"));
+        assert!(contains(&buffer, "\"kind\":\"key\",\"t\":1"));
+        assert!(contains(&buffer, "\"kind\":\"key\",\"t\":4"));
+
+        for t in 5..9 {
+            buffer.push(&event(t));
+        }
+        assert_eq!(buffer.keys, 3);
+        assert_eq!(buffer.lines.len(), 8);
+        assert!(!contains(&buffer, "\"kind\":\"key\",\"t\":1"));
+        assert!(contains(&buffer, "\"kind\":\"key\",\"t\":4"));
     }
 }

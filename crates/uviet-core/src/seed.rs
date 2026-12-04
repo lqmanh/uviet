@@ -192,8 +192,7 @@ fn tone_key(tone: Tone, method: InputMethod) -> char {
     }
 }
 
-/// Decode one precomposed Vietnamese character. Case is preserved on the
-/// base letter; modifier and tone keys are emitted separately.
+/// Decode one precomposed Vietnamese character, preserving its case.
 fn decode(c: char) -> Option<Decoded> {
     use Modifier::{Breve, Circumflex, Horn, Stroke};
     use Tone::{Acute, Dot, Grave, Hook, Tilde as TildeTone};

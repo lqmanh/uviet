@@ -34,12 +34,9 @@ fn chord_flags(shortcut: ToggleShortcut) -> NSEventModifierFlags {
     }
 }
 
-/// One step of the language toggle: given the configured chord, whether it
-/// is armed and the modifiers now held, returns whether it stays armed and
-/// whether to toggle. Caps Lock and Fn are ignored, so their state never
-/// breaks the chord. Any other modifier joining disarms it, because system
-/// shortcuts like Command+Control+Shift+4 never deliver a keyDown that
-/// would.
+/// One step of the language toggle: returns whether the chord stays armed and
+/// whether to toggle; Caps Lock and Fn are ignored, and any other modifier
+/// disarms it because system shortcuts never deliver a keyDown.
 pub(super) fn toggle_chord(
     shortcut: ToggleShortcut,
     armed: bool,
@@ -59,7 +56,7 @@ pub(super) fn toggle_chord(
     } else if held.is_empty() {
         (false, armed)
     } else {
-        // One chord key released, the other still held.
+        // A partial release must not toggle.
         (armed, false)
     }
 }

@@ -29,9 +29,7 @@ impl Default for Config {
     }
 }
 
-/// Invisible raw keys a Backspace may have to pop before the visible word
-/// changes (`vieet`'s second `e`, `aow`'s `w`): never more than one word's
-/// worth of raw keys, uvie's published bound.
+/// A Backspace drains at most one word's raw keys, uvie's bound.
 const MAX_BACKSPACE_DRAIN: usize = MAX_WORD_LEN;
 
 /// One client's composition session.

@@ -9,10 +9,12 @@ use rune::{
     Waker, col, el, icon, rich, row, text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Markdown, MarkdownStyle, SegmentedControl, Select,
-    SelectAppearance, Toast, ToastRegion,
+    Button, ButtonVariant, Dialog, Markdown, MarkdownStyle, NumberField, NumberFieldState,
+    SegmentedControl, Select, SelectAppearance, Toast, ToastRegion,
 };
-use uviet_core::{Method, Settings, Theme as AppTheme, ToggleShortcut};
+use uviet_core::{
+    Method, RECENT_KEYS_MAX, RECENT_KEYS_MIN, Settings, Theme as AppTheme, ToggleShortcut,
+};
 
 use uviet_i18n::{self as i18n, format, tr};
 
@@ -47,9 +49,7 @@ struct Logos {
     dark: Image,
 }
 
-/// A toast over the window, closing itself after [`TOAST_SECS`]. An error's
-/// Details button opens the full error in a dialog, which holds the toast
-/// until it closes.
+/// A toast that closes after [`TOAST_SECS`], unless its details dialog is open.
 pub(super) enum Notice {
     Installed {
         fresh_install: bool,
@@ -64,17 +64,17 @@ pub(super) enum Notice {
 /// Everything the window shows and does.
 pub(super) struct App {
     pub(super) settings: Settings,
-    /// The settings file on disk was unparseable, so it was left alone.
+    /// The settings file could not be read, so it was left alone.
     pub(super) invalid: bool,
     pub(super) status: Status,
     pub(super) notice: Option<Notice>,
-    /// The clock time the notice closes at, set by the first poll after it
-    /// shows.
+    /// The clock time the notice closes at.
     notice_until: Option<f64>,
-    /// The language picker's open state.
     language_open: bool,
     /// The Advanced section's open state; not saved.
     advanced_open: bool,
+    /// The Recent keys field's edit buffer.
+    recent_keys: NumberFieldState,
     /// Set by [`setup`], which is the first place a waker exists.
     logos: Option<Logos>,
 }
@@ -118,6 +118,7 @@ impl App {
         let (settings, invalid) = STARTUP
             .with(|cell| cell.borrow_mut().take())
             .unwrap_or_else(|| (Settings::default(), false));
+        let recent_keys = NumberFieldState::new(settings.developer.recent_keys.map(f64::from));
         Self {
             settings,
             invalid,
@@ -126,6 +127,7 @@ impl App {
             notice_until: None,
             language_open: false,
             advanced_open: false,
+            recent_keys,
             logos: None,
         }
     }
@@ -377,6 +379,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .variant(ButtonVariant::Outline)
                 .on_press(|s: &mut App| {
                     s.settings = Settings::default();
+                    s.recent_keys = NumberFieldState::empty();
                     s.save();
                 })
                 .build(&k),
@@ -430,14 +433,37 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         setting_row(&p, "language", tr(i18n::INTERFACE_LANGUAGE), None, language),
     ];
 
-    let advanced_rows = vec![toggle_row(
+    let mut advanced_rows = vec![toggle_row(
         &p,
         "developer-mode",
         tr(i18n::ADVANCED_DEVELOPER_MODE),
         Some(hint(&hint_style, tr(i18n::ADVANCED_DEVELOPER_MODE_HINT))),
-        s.settings.developer_mode,
-        |s: &mut App| s.settings.developer_mode ^= true,
+        s.settings.developer.enabled,
+        |s: &mut App| s.settings.developer.enabled ^= true,
     )];
+    if s.settings.developer.enabled {
+        let recent_keys = NumberField::new(&s.recent_keys)
+            .allow_empty(true)
+            .placeholder(tr(i18n::ADVANCED_RECENT_KEYS_OFF))
+            .range(f64::from(RECENT_KEYS_MIN)..=f64::from(RECENT_KEYS_MAX))
+            .step(100.0)
+            .integer()
+            .stepper(true)
+            .label(tr(i18n::ADVANCED_RECENT_KEYS))
+            .on_edit(|s: &mut App| &mut s.recent_keys)
+            .on_commit(|s: &mut App, value| {
+                s.settings.developer.recent_keys = value.map(|value| value as u32);
+                s.save();
+            })
+            .build(&k);
+        advanced_rows.push(setting_row(
+            &p,
+            "recent-keys",
+            tr(i18n::ADVANCED_RECENT_KEYS),
+            Some(hint(&hint_style, tr(i18n::ADVANCED_RECENT_KEYS_HINT))),
+            recent_keys,
+        ));
+    }
 
     let window = col()
         .key("window")
@@ -712,8 +738,7 @@ fn toggle(p: &Paint, on: bool) -> El {
         )
 }
 
-/// A hint with `backtick` runs as inline code: mono, on the control track
-/// color, with Markdown's own spacing around the chips.
+/// A hint; `backtick` runs render as inline code.
 fn hint(style: &MarkdownStyle, text: &str) -> El {
     Markdown::new(text).render(style)
 }

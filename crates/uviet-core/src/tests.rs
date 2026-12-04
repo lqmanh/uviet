@@ -286,7 +286,6 @@ fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
     .unwrap();
     assert_eq!(settings.input_method, Method::SimpleTelex);
     assert_eq!(settings.toggle_shortcut, ToggleShortcut::OptionShift);
-    // Every missing field took its default.
     assert!(settings.modern_orthography && settings.english_override);
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
     assert_eq!(settings.theme, Theme::System);
@@ -295,6 +294,40 @@ fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
     let explicit = Settings::parse(r#"{"theme":"dark","language":"en"}"#).unwrap();
     assert_eq!(explicit.theme, Theme::Dark);
     assert_eq!(explicit.language, "en");
+}
+
+#[test]
+fn developer_recent_keys_parse_and_clamp() {
+    let parsed = |raw: &str| Settings::parse(raw).unwrap().developer;
+    let default = Settings::default().developer;
+    assert!(!default.enabled);
+    assert_eq!(default.recent_keys, None);
+
+    let enabled = parsed(r#"{"developer":{"enabled":true,"recent_keys":500}}"#);
+    assert!(enabled.enabled);
+    assert_eq!(enabled.recent_keys, Some(500));
+
+    assert_eq!(parsed("{}").recent_keys, None);
+    assert_eq!(
+        parsed(r#"{"developer":{"enabled":true}}"#).recent_keys,
+        None
+    );
+    assert_eq!(
+        parsed(r#"{"developer":{"recent_keys":null}}"#).recent_keys,
+        None
+    );
+    assert_eq!(
+        parsed(r#"{"developer":{"recent_keys":42}}"#).recent_keys,
+        Some(100)
+    );
+    assert_eq!(
+        parsed(r#"{"developer":{"recent_keys":5000}}"#).recent_keys,
+        Some(1_000)
+    );
+    assert_eq!(
+        parsed(r#"{"developer":{"recent_keys":-1}}"#).recent_keys,
+        Some(100)
+    );
 }
 
 #[test]

@@ -4,6 +4,7 @@
 //! source.
 
 use std::cell::OnceCell;
+use std::path::Path;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -11,18 +12,16 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSCellImagePosition, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
-    NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
-    NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
-    NSVariableStatusItemLength, NSWorkspace, NSWorkspaceOpenConfiguration,
+    NSCellImagePosition, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{
-    NSAttributedString, NSBundle, NSDictionary, NSDistributedNotificationCenter, NSNotification,
-    NSString, NSURL,
+    NSBundle, NSDistributedNotificationCenter, NSNotification, NSString, NSURL,
 };
 use uviet_i18n::{
-    MENU_ENGLISH, MENU_OPEN, MENU_RECORDING_HINT, MENU_SHOW_RECORDINGS, MENU_START_RECORDING,
-    MENU_STOP_RECORDING, MENU_VIETNAMESE, tr,
+    MENU_ENGLISH, MENU_OPEN, MENU_SAVE_RECENT_KEYS, MENU_SHOW_RECORDINGS, MENU_VIETNAMESE, tr,
 };
 
 use crate::controller::{current_settings, is_english, set_english};
@@ -45,8 +44,8 @@ struct Ivars {
     vi_item: Retained<NSMenuItem>,
     en_item: Retained<NSMenuItem>,
     open_item: Retained<NSMenuItem>,
-    recording_separator: Retained<NSMenuItem>,
-    recording_item: Retained<NSMenuItem>,
+    developer_separator: Retained<NSMenuItem>,
+    save_recent_keys_item: Retained<NSMenuItem>,
     recordings_item: Retained<NSMenuItem>,
     icon_vi: Retained<NSImage>,
     icon_en: Retained<NSImage>,
@@ -65,7 +64,6 @@ define_class!(
     impl MenuCommands {
         #[unsafe(method(selectVietnamese:))]
         fn select_vietnamese(&self, _sender: Option<&AnyObject>) {
-            // The next key in every session commits through finish().
             set_english(false);
         }
 
@@ -83,7 +81,6 @@ define_class!(
                 return;
             };
             let configuration = NSWorkspaceOpenConfiguration::configuration();
-            // The completion handler is optional; no block is needed.
             workspace.openApplicationAtURL_configuration_completionHandler(
                 &url,
                 &configuration,
@@ -91,14 +88,12 @@ define_class!(
             );
         }
 
-        #[unsafe(method(toggleRecording:))]
-        fn toggle_recording(&self, _sender: Option<&AnyObject>) {
-            if recording::is_recording() {
-                recording::stop();
-            } else {
-                mac_recording::start(&current_settings());
+        #[unsafe(method(saveRecentKeys:))]
+        fn save_recent_keys(&self, _sender: Option<&AnyObject>) {
+            match mac_recording::save_recent_keys(&current_settings()) {
+                Ok(path) => copy_path_to_pasteboard(&path),
+                Err(error) => eprintln!("UViet: cannot save recent keys: {error}"),
             }
-            self.refresh();
         }
 
         #[unsafe(method(showRecordings:))]
@@ -131,22 +126,7 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn menuNeedsUpdate(&self, _menu: &NSMenu) {
             let settings = current_settings();
-            self.show_recording_item(settings.developer_mode);
-            if !settings.developer_mode && recording::is_recording() {
-                recording::stop();
-                self.refresh();
-            }
-        }
-
-        #[allow(non_snake_case)]
-        #[unsafe(method(menuWillOpen:))]
-        fn menuWillOpen(&self, menu: &NSMenu) {
-            let option = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option);
-            if option && recording::is_recording() {
-                menu.cancelTrackingWithoutAnimation();
-                recording::stop();
-                self.refresh();
-            }
+            self.show_developer_items(settings.developer.enabled);
         }
     }
 );
@@ -159,8 +139,8 @@ impl MenuCommands {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// Point the icon, checkmarks and titles at the current state, and the
-    /// titles at the current catalog locale.
+    /// Point the icon and checkmarks at the current state, and the titles at
+    /// the current locale.
     fn refresh(&self) {
         let ivars = self.ivars();
         ivars
@@ -170,14 +150,9 @@ impl MenuCommands {
             .en_item
             .setTitle(&NSString::from_str(tr(MENU_ENGLISH)));
         ivars.open_item.setTitle(&NSString::from_str(tr(MENU_OPEN)));
-        let recording_title = if recording::is_recording() {
-            MENU_STOP_RECORDING
-        } else {
-            MENU_START_RECORDING
-        };
         ivars
-            .recording_item
-            .setTitle(&NSString::from_str(tr(recording_title)));
+            .save_recent_keys_item
+            .setTitle(&NSString::from_str(tr(MENU_SAVE_RECENT_KEYS)));
         ivars
             .recordings_item
             .setTitle(&NSString::from_str(tr(MENU_SHOW_RECORDINGS)));
@@ -187,49 +162,19 @@ impl MenuCommands {
             (&ivars.icon_vi, &ivars.vi_item, &ivars.en_item)
         };
         ivars.button.setImage(Some(icon));
-        self.update_recording_indicator();
         on.setState(NSControlStateValueOn);
         off.setState(NSControlStateValueOff);
     }
 
-    /// Show or hide the separator and the debug recording items together.
-    fn show_recording_item(&self, visible: bool) {
+    /// Show or hide the separator and developer items together.
+    fn show_developer_items(&self, visible: bool) {
         let ivars = self.ivars();
-        ivars.recording_separator.setHidden(!visible);
-        ivars.recording_item.setHidden(!visible);
+        ivars.developer_separator.setHidden(!visible);
+        ivars.save_recent_keys_item.setHidden(!visible);
+        ivars
+            .save_recent_keys_item
+            .setEnabled(recording::has_records());
         ivars.recordings_item.setHidden(!visible);
-    }
-
-    /// Draw the brand vermilion dot beside the language icon while
-    /// recording; the status button keeps its template image.
-    fn update_recording_indicator(&self) {
-        let button = &self.ivars().button;
-        if !recording::is_recording() {
-            button.setAttributedTitle(&NSAttributedString::new());
-            button.setToolTip(None);
-            return;
-        }
-        button.setToolTip(Some(&NSString::from_str(tr(MENU_RECORDING_HINT))));
-        // AppKit's gap between image and title is fixed, so spaces pad the dot.
-        let dot = NSString::from_str(" ●");
-        let font: Retained<AnyObject> = NSFont::systemFontOfSize(10.0).into();
-        // #e34234, the logo's horn color.
-        let color: Retained<AnyObject> = NSColor::colorWithSRGBRed_green_blue_alpha(
-            227.0 / 255.0,
-            66.0 / 255.0,
-            52.0 / 255.0,
-            1.0,
-        )
-        .into();
-        // SAFETY: AppKit is linked, so it exports the attribute-name
-        // constants.
-        let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-        let values = [&*font, &*color];
-        let attributes = NSDictionary::from_slices(&keys, &values);
-        // SAFETY: both values are valid for their keys, and the initializer
-        // copies them into the attributed string.
-        let title = unsafe { NSAttributedString::new_with_attributes(&dot, &attributes) };
-        button.setAttributedTitle(&title);
     }
 
     /// Show or hide the status item. The autosave name persists this state,
@@ -269,15 +214,17 @@ pub fn setup(mtm: MainThreadMarker) {
     button.setImageHugsTitle(true);
 
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("UViet"));
+    // The delegate controls Save's enabled state.
+    menu.setAutoenablesItems(false);
     let vi_item = menu_item(mtm, &menu, sel!(selectVietnamese:));
     let en_item = menu_item(mtm, &menu, sel!(selectEnglish:));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     let open_item = menu_item(mtm, &menu, sel!(openApp:));
-    let recording_separator = NSMenuItem::separatorItem(mtm);
-    recording_separator.setHidden(true);
-    menu.addItem(&recording_separator);
-    let recording_item = menu_item(mtm, &menu, sel!(toggleRecording:));
-    recording_item.setHidden(true);
+    let developer_separator = NSMenuItem::separatorItem(mtm);
+    developer_separator.setHidden(true);
+    menu.addItem(&developer_separator);
+    let save_recent_keys_item = menu_item(mtm, &menu, sel!(saveRecentKeys:));
+    save_recent_keys_item.setHidden(true);
     let recordings_item = menu_item(mtm, &menu, sel!(showRecordings:));
     recordings_item.setHidden(true);
 
@@ -289,8 +236,8 @@ pub fn setup(mtm: MainThreadMarker) {
             vi_item: vi_item.clone(),
             en_item: en_item.clone(),
             open_item: open_item.clone(),
-            recording_separator,
-            recording_item: recording_item.clone(),
+            developer_separator,
+            save_recent_keys_item: save_recent_keys_item.clone(),
             recordings_item: recordings_item.clone(),
             icon_vi,
             icon_en,
@@ -303,7 +250,7 @@ pub fn setup(mtm: MainThreadMarker) {
         vi_item.setTarget(Some(&target));
         en_item.setTarget(Some(&target));
         open_item.setTarget(Some(&target));
-        recording_item.setTarget(Some(&target));
+        save_recent_keys_item.setTarget(Some(&target));
         recordings_item.setTarget(Some(&target));
         item.setMenu(Some(&menu));
     }
@@ -316,7 +263,6 @@ pub fn setup(mtm: MainThreadMarker) {
             .unwrap_or_else(|_| panic!("menu bar set up twice"));
     });
     observe_input_source(&target);
-    recording::set_error_handler(refresh);
     refresh();
     update_visibility();
 }
@@ -351,6 +297,15 @@ fn observe_input_source(observer: &AnyObject) {
             None,
         );
     }
+}
+
+fn copy_path_to_pasteboard(path: &Path) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    let path = NSString::from_str(&path.to_string_lossy());
+    // SAFETY: AppKit exports the string pasteboard type.
+    let data_type = unsafe { NSPasteboardTypeString };
+    pasteboard.setString_forType(&path, data_type);
 }
 
 /// Add an untitled menu item running `action` to `menu` and return it;
