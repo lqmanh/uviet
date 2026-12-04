@@ -8,7 +8,8 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::sel;
 use objc2_app_kit::NSMarkedClauseSegmentAttributeName;
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSRange, NSString, NSUInteger,
+    NSArray, NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSRange, NSString, NSUInteger,
+    ns_string,
 };
 use uviet_core::Edit;
 use uviet_core::recording::{self, ClientState, TextRange};
@@ -85,6 +86,25 @@ pub(super) fn bundle_identifier(client: &AnyObject) -> Option<String> {
     identifier.map(|identifier| identifier.to_string())
 }
 
+/// Whether the client lists `NSTextInputReplacementRangeAttributeName` among
+/// its marked-text attributes. The name is undocumented, but in testing every
+/// app that applied direct edits listed it and every app that broke them
+/// left it out.
+pub(super) fn supports_replacement(client: &AnyObject) -> bool {
+    if !responds(client, sel!(validAttributesForMarkedText)) {
+        return false;
+    }
+    // SAFETY: the check above confirmed the client responds to
+    // `validAttributesForMarkedText`, which returns an NSArray of NSString.
+    let attributes: Option<Retained<NSArray<NSString>>> =
+        unsafe { msg_send![client, validAttributesForMarkedText] };
+    attributes.is_some_and(|attributes| {
+        attributes
+            .iter()
+            .any(|attribute| &*attribute == ns_string!("NSTextInputReplacementRangeAttributeName"))
+    })
+}
+
 /// The range to read before `caret`, or None at the start of the field.
 /// A zero-length window has nothing before it, and most apps decline that
 /// read, so asking would turn the first word into marked text.
@@ -150,11 +170,6 @@ pub(super) fn replace_range(client: &AnyObject, range: NSRange, text: &str) {
             replacementRange: range,
         ]
     }
-}
-
-/// Whether the client exposes any text at its start.
-pub(super) fn has_text_at_start(client: &AnyObject) -> bool {
-    text_in_range(client, NSRange::new(0, 1)).is_some_and(|text| !text.is_empty())
 }
 
 fn text_in_range(client: &AnyObject, range: NSRange) -> Option<String> {
