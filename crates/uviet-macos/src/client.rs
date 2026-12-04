@@ -152,6 +152,11 @@ pub(super) fn replace_range(client: &AnyObject, range: NSRange, text: &str) {
     }
 }
 
+/// Whether the client exposes any text at its start.
+pub(super) fn has_text_at_start(client: &AnyObject) -> bool {
+    text_in_range(client, NSRange::new(0, 1)).is_some_and(|text| !text.is_empty())
+}
+
 fn text_in_range(client: &AnyObject, range: NSRange) -> Option<String> {
     if !responds(client, sel!(attributedSubstringFromRange:)) {
         return None;

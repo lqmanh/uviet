@@ -4128,8 +4128,8 @@ dependencies = [
 
 [[package]]
 name = "uvie"
-version = "3.1.6"
-source = "git+https://github.com/lqmanh/uvie-rs?rev=298311bd77abf885710946e19433045e1d61e993#298311bd77abf885710946e19433045e1d61e993"
+version = "3.1.7"
+source = "git+https://github.com/lqmanh/uvie-rs?rev=ddcf7a3f0c190f8c6e346cdcca237a26c957ebe6#ddcf7a3f0c190f8c6e346cdcca237a26c957ebe6"
 dependencies = [
  "cbindgen",
 ]

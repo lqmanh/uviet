@@ -21,7 +21,7 @@ dbg_macro = "deny"
 
 [workspace.dependencies]
 # Temporary: the tone-cancel fixes on the fork, until they land in a uvie release.
-uvie = { git = "https://github.com/lqmanh/uvie-rs", rev = "298311bd77abf885710946e19433045e1d61e993" }
+uvie = { git = "https://github.com/lqmanh/uvie-rs", rev = "ddcf7a3f0c190f8c6e346cdcca237a26c957ebe6" }
 uviet-core = { path = "crates/uviet-core" }
 uviet-i18n = { path = "crates/uviet-i18n" }
 serde = { version = "1", features = ["derive"] }

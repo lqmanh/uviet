@@ -13,7 +13,7 @@ use objc2_input_method_kit::{IMKInputController, IMKServer};
 use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
 
 use crate::client::{
-    apply_edits, bundle_identifier, client_state, not_found_range, read_prefix,
+    apply_edits, bundle_identifier, client_state, has_text_at_start, not_found_range, read_prefix,
     recorded_text_before, replace_range, selected_range, text_range,
 };
 use crate::event::{map_event, toggle_chord};
@@ -234,6 +234,9 @@ pub struct Ivars {
     /// The settings this controller's session was built from.
     settings: RefCell<Settings>,
     direct: RefCell<Option<DirectState>>,
+    /// The last key was a shortcut that may have changed the text or
+    /// selection without the app reporting it yet.
+    after_shortcut: Cell<bool>,
     /// The client app identifier for recordings. The outer `None` means it
     /// has not been read yet; it is cached per activation.
     app: RefCell<Option<Option<String>>>,
@@ -268,6 +271,7 @@ define_class!(
                 chord_armed: Cell::new(false),
                 settings: RefCell::new(settings),
                 direct: RefCell::new(None),
+                after_shortcut: Cell::new(false),
                 app: RefCell::new(None),
             });
             // SAFETY: the superclass initializer is invoked on a fully
@@ -368,8 +372,15 @@ impl UVietInputController {
                     BoundaryEvent::Shortcut
                 };
                 self.finish_session(Some(client), boundary);
+                // Caret movement (Option or Command with an arrow) is
+                // reported promptly, so a word can still be continued there.
+                let moves_caret = matches!(key.key, Key::Char('\u{F700}'..='\u{F8FF}'));
+                self.ivars()
+                    .after_shortcut
+                    .set(!is_english() && !moves_caret);
                 return false;
             }
+            let after_shortcut = self.ivars().after_shortcut.replace(false);
             recording::begin_key(key.key);
             // A composing session with no direct tracking is marked text.
             let marked = self.ivars().direct.borrow().is_none()
@@ -378,7 +389,7 @@ impl UVietInputController {
                 recording::mark_composition();
                 self.handle_marked_key(client, key)
             } else {
-                self.handle_direct_key(client, key)
+                self.handle_direct_key(client, key, after_shortcut)
             }
         })
     }
@@ -417,7 +428,7 @@ impl UVietInputController {
         consumed
     }
 
-    fn handle_direct_key(&self, client: &AnyObject, key: KeyEvent) -> bool {
+    fn handle_direct_key(&self, client: &AnyObject, key: KeyEvent, after_shortcut: bool) -> bool {
         // Backspace always belongs to the client: Chromium apps run it
         // natively even when it is consumed, so editing the tracked word would
         // delete twice. Escape does too when nothing is tracked, since seeding
@@ -441,10 +452,11 @@ impl UVietInputController {
         {
             recording::note_before_text(&text);
         }
-        // The app still reports a caret 0 that UViet produced, so it never
-        // moved past the point a direct edit should have reached. Type the
-        // rest as marked text, and remember the app so the next word starts
-        // marked.
+        // The app still reports a caret 0 that UViet produced and shows no
+        // text, so it never moved past the point a direct edit should have
+        // reached. Type the rest as marked text, and remember the app so the
+        // next word starts marked. Text at the start means the user moved
+        // the caret there (a click before the word).
         let caret_stuck = range.length == 0
             && range.location == 0
             && self
@@ -452,7 +464,8 @@ impl UVietInputController {
                 .direct
                 .borrow()
                 .as_ref()
-                .is_some_and(|state| state.pending.contains(&0));
+                .is_some_and(|state| state.pending.contains(&0))
+            && !has_text_at_start(client);
         if caret_stuck {
             mark_caret_stuck(app.as_deref());
             return self.fall_back_to_marked(client, key, FallbackReason::CaretStuck);
@@ -514,7 +527,17 @@ impl UVietInputController {
                 // also replaces the selection, like an inline suggestion. An
                 // unreadable prefix is usually a stale caret (BB's first key
                 // after focus): start fresh at the app's own caret.
-                let prefix = read_prefix(client, range.location);
+                //
+                // After a shortcut the reported caret can be stale (Slack
+                // reports the old caret after Select All until the next
+                // edit), so start fresh at the app's own caret too. A
+                // shortcut pressed mid-word therefore ends that word:
+                // `vie`, Cmd+B, `ngs` gives `viengs`.
+                let prefix = if after_shortcut {
+                    None
+                } else {
+                    read_prefix(client, range.location)
+                };
                 if let Some(prefix) = &prefix {
                     recording::note_prefix(prefix);
                 }
