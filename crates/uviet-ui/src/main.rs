@@ -24,7 +24,7 @@ fn report(result: Result<String, String>) {
     }
 }
 
-const SIZE: (f32, f32) = (500.0, 600.0);
+const SIZE: (f32, f32) = (800.0, 600.0);
 
 fn run_window() {
     // Register before the window opens so the first frame shapes hint chips
@@ -41,25 +41,38 @@ fn run_window() {
     let spec = rune::AppSpec::<app::App> {
         scenes: &[
             ("default", |s| {
-                s.status = up_to_date();
+                s.status = installer::Status::UpToDate;
             }),
             ("dark", |s| {
-                s.status = up_to_date();
+                s.status = installer::Status::UpToDate;
                 s.settings.theme = uviet_core::Theme::Dark;
             }),
             ("installed", |s| {
-                s.status = up_to_date();
+                s.status = installer::Status::UpToDate;
                 s.settings.modern_orthography = false;
                 s.settings.quick_telex = true;
             }),
-            ("update", |s| {
-                s.status = installer::Status::Update("0.2.0".into());
+            ("mismatch", |s| {
+                s.status = installer::Status::Mismatch("0.2.0".into());
+            }),
+            ("general", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::General;
+            }),
+            ("advanced", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::Advanced;
+            }),
+            ("about", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::About;
             }),
             ("unbundled", |s| {
                 s.status = installer::Status::Unbundled;
+                s.page = app::Page::About;
             }),
             ("just-installed", |s| {
-                s.status = up_to_date();
+                s.status = installer::Status::UpToDate;
                 s.notice = Some(app::Notice::Installed {
                     fresh_install: true,
                 });
@@ -74,10 +87,6 @@ fn run_window() {
         ..rune::AppSpec::new(i18n::tr(i18n::TITLE), SIZE, app::App::initial, app::view)
     };
     rune::App::new(spec).color_scheme(scheme).run();
-}
-
-fn up_to_date() -> installer::Status {
-    installer::Status::UpToDate(env!("CARGO_PKG_VERSION").into())
 }
 
 /// A sample install failure for the error scenes.

@@ -8,9 +8,9 @@ use std::process::Command;
 pub(super) enum Status {
     NotInstalled,
     Unbundled,
-    UpToDate(String),
-    /// The bundled version, newer or older than the installed one.
-    Update(String),
+    UpToDate,
+    /// The installed version differs from this app's bundled one.
+    Mismatch(String),
 }
 
 /// The installed input method, or None without a home directory.
@@ -55,9 +55,9 @@ pub(super) fn status() -> Status {
     };
     let bundled_version = version_of(&embedded).unwrap_or_default();
     if installed_version == bundled_version {
-        Status::UpToDate(installed_version)
+        Status::UpToDate
     } else {
-        Status::Update(bundled_version)
+        Status::Mismatch(installed_version)
     }
 }
 

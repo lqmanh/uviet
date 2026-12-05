@@ -1,16 +1,17 @@
-//! The settings window: engine options, the toggle shortcut, and the
-//! input-method section.
+//! The settings window: a source-list sidebar over the Typing, General,
+//! Advanced and About pages.
 
 use std::cell::RefCell;
 
 use rune::tok::{self, motion, radius, space, type_};
 use rune::{
-    Color, ColorScheme, Cx, El, Image, ImageCache, ScrollSpec, Span, SurfaceFit, TextStyle, Tx,
-    Waker, col, el, icon, rich, row, text,
+    Color, ColorScheme, Cx, El, Image, ImageCache, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx,
+    Waker, col, el, icon, row, text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Markdown, MarkdownStyle, NumberField, NumberFieldState,
-    SegmentedControl, Select, SelectAppearance, Toast, ToastRegion,
+    Button, ButtonVariant, Callout, Dialog, Link, LinkUnderline, LinkVariant, Markdown,
+    MarkdownStyle, NumberField, NumberFieldState, SegmentedControl, Select, SelectAppearance,
+    SelectOption, Sidebar, SidebarRow, Toast, ToastRegion,
 };
 use uviet_core::{
     Method, RECENT_KEYS_MAX, RECENT_KEYS_MIN, Settings, Theme as AppTheme, ToggleShortcut,
@@ -29,12 +30,17 @@ struct Paint {
 /// Seconds a toast stays before closing itself.
 const TOAST_SECS: f64 = 3.0;
 
-/// The macOS titlebar band: the traffic lights sit in its top-left when the
-/// content view fills the window, so the content starts below it.
-const TITLEBAR_BAND: f32 = 32.0;
+/// The macOS traffic lights sit in this band. The page header fills it and the
+/// sidebar's content starts below it, so the header's bottom edge lines up with
+/// the top of the sidebar brand.
+const HEADER_HEIGHT: f32 = 48.0;
 
-/// Spans the brand's title and tagline, on the 8-point grid.
-const LOGO_SIZE: f32 = 48.0;
+/// The sidebar's width, in points.
+const SIDEBAR_WIDTH: f32 = 200.0;
+
+/// The app icon raster size; the sidebar draws it smaller, About at full size.
+const LOGO_SIZE: f32 = 64.0;
+const SIDEBAR_LOGO_SIZE: f32 = 32.0;
 /// Mac displays are at most 2×, so one raster serves every window.
 const LOGO_SCALE: f32 = 2.0;
 
@@ -47,6 +53,37 @@ struct Logos {
     _cache: ImageCache,
     light: Image,
     dark: Image,
+}
+
+/// The settings page shown beside the sidebar. Not saved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    Typing,
+    General,
+    Advanced,
+    About,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Typing, Page::General, Page::Advanced, Page::About];
+
+    fn key(self) -> &'static str {
+        match self {
+            Page::Typing => "typing",
+            Page::General => "general",
+            Page::Advanced => "advanced",
+            Page::About => "about",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Typing => tr(i18n::TYPING_TITLE),
+            Page::General => tr(i18n::GENERAL_TITLE),
+            Page::Advanced => tr(i18n::ADVANCED_TITLE),
+            Page::About => tr(i18n::ABOUT_TITLE),
+        }
+    }
 }
 
 /// A toast that closes after [`TOAST_SECS`], unless its details dialog is open.
@@ -67,12 +104,15 @@ pub(super) struct App {
     /// The settings file could not be read, so it was left alone.
     pub(super) invalid: bool,
     pub(super) status: Status,
+    pub(super) page: Page,
     pub(super) notice: Option<Notice>,
     /// The clock time the notice closes at.
     notice_until: Option<f64>,
+    /// The pointer is over the notice, holding its dismissal.
+    notice_hovered: bool,
+    /// Keyboard focus is inside the notice, holding its dismissal.
+    notice_focused: bool,
     language_open: bool,
-    /// The Advanced section's open state; not saved.
-    advanced_open: bool,
     /// The Recent keys field's edit buffer.
     recent_keys: NumberFieldState,
     /// Set by [`setup`], which is the first place a waker exists.
@@ -123,10 +163,12 @@ impl App {
             settings,
             invalid,
             status: installer::status(),
+            page: Page::Typing,
             notice: None,
             notice_until: None,
+            notice_hovered: false,
+            notice_focused: false,
             language_open: false,
-            advanced_open: false,
             recent_keys,
             logos: None,
         }
@@ -159,6 +201,16 @@ impl App {
         self.status = installer::status();
     }
 
+    fn open_system_settings(&mut self) {
+        installer::open_system_settings();
+    }
+
+    fn reset_settings(&mut self) {
+        self.settings = Settings::default();
+        self.recent_keys = NumberFieldState::empty();
+        self.save();
+    }
+
     fn fail(&mut self, title: &'static str, details: String) {
         self.notify(Notice::Failed {
             title,
@@ -171,6 +223,8 @@ impl App {
     fn notify(&mut self, notice: Notice) {
         self.notice = Some(notice);
         self.notice_until = None;
+        self.notice_hovered = false;
+        self.notice_focused = false;
     }
 
     fn open_details(&mut self) {
@@ -181,21 +235,29 @@ impl App {
 }
 
 /// Times the toast: starts its clock when it first shows and closes it when
-/// the time runs out, unless its details dialog is open.
+/// the time runs out, unless its details dialog is open or the pointer or
+/// keyboard focus is inside it.
 pub(super) fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
-    match (&s.notice, s.notice_until) {
-        (None, _) | (Some(Notice::Failed { open: true, .. }), _) => false,
-        (Some(_), None) => {
-            let due = clock + TOAST_SECS;
-            s.notice_until = Some(due);
-            tx.wake_at(due);
+    match &s.notice {
+        None | Some(Notice::Failed { open: true, .. }) => false,
+        Some(_) if s.notice_hovered || s.notice_focused => {
+            // Restart the full delay once the pointer and focus leave.
+            s.notice_until = None;
             false
         }
-        (Some(_), Some(due)) if clock >= due => {
-            s.notice = None;
-            true
-        }
-        (Some(_), Some(_)) => false,
+        Some(_) => match s.notice_until {
+            None => {
+                let due = clock + TOAST_SECS;
+                s.notice_until = Some(due);
+                tx.wake_at(due);
+                false
+            }
+            Some(due) if clock >= due => {
+                s.notice = None;
+                true
+            }
+            Some(_) => false,
+        },
     }
 }
 
@@ -205,10 +267,15 @@ type Action = (&'static str, ButtonVariant, fn(&mut App));
 
 fn im_actions(status: &Status) -> Vec<Action> {
     let install: Action = (tr(i18n::IM_INSTALL), ButtonVariant::Contrast, App::install);
-    let update: Action = (
-        tr(i18n::IM_UPDATE_BUTTON),
+    let reinstall: Action = (
+        tr(i18n::IM_REINSTALL),
         ButtonVariant::Contrast,
         App::install,
+    );
+    let open_settings: Action = (
+        tr(i18n::IM_OPEN_SETTINGS),
+        ButtonVariant::Outline,
+        App::open_system_settings,
     );
     let uninstall: Action = (
         tr(i18n::IM_UNINSTALL),
@@ -218,8 +285,8 @@ fn im_actions(status: &Status) -> Vec<Action> {
     match status {
         Status::NotInstalled => vec![install],
         Status::Unbundled => vec![],
-        Status::UpToDate(_) => vec![uninstall],
-        Status::Update(_) => vec![update, uninstall],
+        Status::UpToDate => vec![open_settings, uninstall],
+        Status::Mismatch(_) => vec![reinstall, uninstall],
     }
 }
 
@@ -243,42 +310,22 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         .inline_code_bg(p.t.control_track)
         .inline_code_text(p.t.text)
         .inline_code_font(1.0, 400.0)
-        .inline_code_pad(3.0);
+        .inline_code_pad(2.0);
     let mut layer = Vec::new();
 
-    // The logo's tile lines up with the cards' left edge.
-    let brand = row()
-        .key("brand")
-        .gap(space::S3)
-        .center_y()
-        .child(logo(s.logos.as_ref(), dark))
-        .child(
-            col()
-                .key("brand-text")
-                .gap(space::S1)
-                .child(
-                    text(tr(i18n::TITLE))
-                        .font(TextStyle::new(20.0, 600.0))
-                        .color(p.t.text),
-                )
-                .child(
-                    text(tr(i18n::TAGLINE))
-                        .font(type_::BODY)
-                        .color(p.t.text_secondary),
-                ),
-        );
+    let brand = sidebar_brand(s, &p, &k, dark);
 
     let method_labels = ["Telex", "VNI", "Simple Telex"];
     let method = method_index(s.settings.input_method);
-    let general_rows = vec![
+    let typing_rows = vec![
         setting_row(
             &p,
             "method",
-            tr(i18n::GENERAL_TYPING_METHOD),
+            tr(i18n::TYPING_METHOD),
             None,
             SegmentedControl::new(&method_labels, Some(method))
                 .fit()
-                .label(tr(i18n::GENERAL_TYPING_METHOD))
+                .label(tr(i18n::TYPING_METHOD))
                 .on_pick(|s: &mut App, index, _| {
                     s.settings.input_method = match index {
                         0 => Method::Telex,
@@ -292,67 +339,68 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         toggle_row(
             &p,
             "orthography",
-            tr(i18n::GENERAL_ORTHOGRAPHY),
-            Some(hint(&hint_style, tr(i18n::GENERAL_ORTHOGRAPHY_HINT))),
+            tr(i18n::TYPING_ORTHOGRAPHY),
+            Some(hint(&hint_style, tr(i18n::TYPING_ORTHOGRAPHY_HINT))),
             s.settings.modern_orthography,
             |s: &mut App| s.settings.modern_orthography ^= true,
         ),
         toggle_row(
             &p,
             "english",
-            tr(i18n::GENERAL_ENGLISH_OVERRIDE),
-            Some(hint(&hint_style, tr(i18n::GENERAL_ENGLISH_OVERRIDE_HINT))),
+            tr(i18n::TYPING_ENGLISH_OVERRIDE),
+            Some(hint(&hint_style, tr(i18n::TYPING_ENGLISH_OVERRIDE_HINT))),
             s.settings.english_override,
             |s: &mut App| s.settings.english_override ^= true,
         ),
         toggle_row(
             &p,
             "quick-start",
-            tr(i18n::GENERAL_QUICK_START),
-            Some(hint(&hint_style, tr(i18n::GENERAL_QUICK_START_HINT))),
+            tr(i18n::TYPING_QUICK_START),
+            Some(hint(&hint_style, tr(i18n::TYPING_QUICK_START_HINT))),
             s.settings.quick_start,
             |s: &mut App| s.settings.quick_start ^= true,
         ),
         toggle_row(
             &p,
             "quick-telex",
-            tr(i18n::GENERAL_QUICK_TELEX),
-            Some(hint(&hint_style, tr(i18n::GENERAL_QUICK_TELEX_HINT))),
+            tr(i18n::TYPING_QUICK_TELEX),
+            Some(hint(&hint_style, tr(i18n::TYPING_QUICK_TELEX_HINT))),
             s.settings.quick_telex,
             |s: &mut App| s.settings.quick_telex ^= true,
         ),
         toggle_row(
             &p,
             "relaxed-coda",
-            tr(i18n::GENERAL_RELAXED_CODA),
-            Some(hint(&hint_style, tr(i18n::GENERAL_RELAXED_CODA_HINT))),
+            tr(i18n::TYPING_RELAXED_CODA),
+            Some(hint(&hint_style, tr(i18n::TYPING_RELAXED_CODA_HINT))),
             s.settings.relaxed_coda,
             |s: &mut App| s.settings.relaxed_coda ^= true,
         ),
-        setting_row(
-            &p,
-            "shortcut",
-            tr(i18n::GENERAL_SHORTCUT),
-            Some(hint(&hint_style, tr(i18n::GENERAL_SHORTCUT_HINT))),
-            SegmentedControl::new(
-                &CHORDS.map(|(label, _)| label),
-                Some(shortcut_index(s.settings.toggle_shortcut)),
-            )
-            .fit()
-            .label(tr(i18n::GENERAL_SHORTCUT))
-            .on_pick(|s: &mut App, index, _| {
-                s.settings.toggle_shortcut = CHORDS[index].1;
-                s.save();
-            })
-            .build(&k),
-        ),
     ];
+
+    let shortcut = setting_row(
+        &p,
+        "shortcut",
+        tr(i18n::GENERAL_SHORTCUT),
+        Some(hint(&hint_style, tr(i18n::GENERAL_SHORTCUT_HINT))),
+        SegmentedControl::new(
+            &CHORDS.map(|(label, _)| label),
+            Some(shortcut_index(s.settings.toggle_shortcut)),
+        )
+        .fit()
+        .label(tr(i18n::GENERAL_SHORTCUT))
+        .on_pick(|s: &mut App, index, _| {
+            s.settings.toggle_shortcut = CHORDS[index].1;
+            s.save();
+        })
+        .build(&k),
+    );
 
     let status_text = match &s.status {
         Status::NotInstalled => tr(i18n::IM_NOT_INSTALLED).to_owned(),
         Status::Unbundled => tr(i18n::IM_UNBUNDLED).to_owned(),
-        Status::UpToDate(version) => format(i18n::IM_INSTALLED, &[("version", version)]),
-        Status::Update(version) => format(i18n::IM_UPDATE, &[("version", version)]),
+        Status::UpToDate => tr(i18n::IM_INSTALLED).to_owned(),
+        Status::Mismatch(version) => format(i18n::IM_MISMATCH, &[("version", version)]),
     };
     let buttons =
         row()
@@ -368,23 +416,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                             .build(&k)
                     }),
             );
-    let mut im_rows = vec![setting_row(&p, "im-status", &status_text, None, buttons)];
-    if s.invalid {
-        im_rows.push(setting_row(
-            &p,
-            "im-invalid",
-            tr(i18n::IM_INVALID),
-            None,
-            Button::new(tr(i18n::IM_RESET))
-                .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut App| {
-                    s.settings = Settings::default();
-                    s.recent_keys = NumberFieldState::empty();
-                    s.save();
-                })
-                .build(&k),
-        ));
-    }
+    let im_rows = vec![setting_row(&p, "im-status", &status_text, None, buttons)];
 
     let theme_labels = [
         tr(i18n::THEME_SYSTEM),
@@ -396,7 +428,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         THEMES.iter().position(|theme| *theme == s.settings.theme),
     )
     .fit()
-    .label(tr(i18n::INTERFACE_THEME))
+    .label(tr(i18n::GENERAL_THEME))
     .on_pick(|s: &mut App, index, tx| {
         s.settings.theme = THEMES[index];
         tx.set_color_scheme(color_scheme(s.settings.theme));
@@ -404,33 +436,31 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     })
     .build(&k);
 
-    let languages: Vec<&str> = i18n::locales()
+    let languages: Vec<SelectOption> = i18n::locales()
         .iter()
-        .map(|locale| locale.label())
+        .map(|locale| SelectOption::new(locale.id(), locale.label()))
         .collect();
     let current_language = i18n::locale(&s.settings.language)
-        .map(|locale| locale.label())
-        .or_else(|| languages.first().copied());
-    let language = Select::new("language", &languages)
+        .map(|locale| locale.id())
+        .or_else(|| languages.first().map(SelectOption::id));
+    let language = Select::options("language", &languages)
         .appearance(SelectAppearance::Field)
         .width(160.0)
-        .label(tr(i18n::INTERFACE_LANGUAGE))
+        .label(tr(i18n::GENERAL_LANGUAGE))
         .current(current_language)
         .open(s.language_open)
         .on_toggle(|s: &mut App| s.language_open = !s.language_open)
         .on_close(|s: &mut App| s.language_open = false)
-        .on_choose(|s: &mut App, label: &str, _: &mut Tx| {
-            if let Some(locale) = i18n::locale_for_label(label) {
-                s.settings.language = locale.id().to_owned();
-                i18n::set_language(locale.id());
-            }
+        .on_choose(|s: &mut App, id: &str, _: &mut Tx| {
+            s.settings.language = id.to_owned();
+            i18n::set_language(id);
             s.language_open = false;
             s.save();
         })
         .build(&k, &mut layer);
     let interface_rows = vec![
-        setting_row(&p, "theme", tr(i18n::INTERFACE_THEME), None, theme),
-        setting_row(&p, "language", tr(i18n::INTERFACE_LANGUAGE), None, language),
+        setting_row(&p, "theme", tr(i18n::GENERAL_THEME), None, theme),
+        setting_row(&p, "language", tr(i18n::GENERAL_LANGUAGE), None, language),
     ];
 
     let mut advanced_rows = vec![toggle_row(
@@ -465,14 +495,35 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         ));
     }
 
-    let window = col()
-        .key("window")
-        .role("window")
-        .fill(p.t.bg)
-        .pt(TITLEBAR_BAND)
+    let mut content = match s.page {
+        Page::Typing => vec![card(&p, typing_rows)],
+        Page::General => vec![
+            section(&p, "interface", tr(i18n::GENERAL_INTERFACE), interface_rows),
+            section(&p, "shortcuts", tr(i18n::GENERAL_SHORTCUTS), vec![shortcut]),
+        ],
+        Page::Advanced => vec![card(&p, advanced_rows)],
+        Page::About => vec![
+            about_header(s, &p, &k, dark),
+            section(&p, "input-method", tr(i18n::IM_SECTION), im_rows),
+            about_footer(&p, &k),
+        ],
+    };
+    let mut page = Vec::new();
+    let banners = page_banners(s, &k);
+    if !banners.is_empty() {
+        page.push(col().key("banners").gap(space::S2).children(banners));
+    }
+    page.append(&mut content);
+
+    let main = col()
+        .key("main")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(page_title(&p, s.page.title()))
         .child(
             col()
-                .key("content")
+                .key("page-scroll")
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
@@ -483,33 +534,20 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                     col()
                         .key("page")
                         .px(space::S6)
-                        .pt(space::S2)
                         .pb(space::S6)
                         .gap(space::S6)
-                        .child(brand)
-                        .child(section(
-                            &p,
-                            "general",
-                            tr(i18n::GENERAL_SECTION),
-                            general_rows,
-                        ))
-                        .child(section(&p, "input-method", tr(i18n::IM_SECTION), im_rows))
-                        .child(section(
-                            &p,
-                            "interface",
-                            tr(i18n::INTERFACE_SECTION),
-                            interface_rows,
-                        ))
-                        .child(advanced_section(
-                            &p,
-                            &k,
-                            tr(i18n::ADVANCED_SECTION),
-                            s.advanced_open,
-                            advanced_rows,
-                        ))
-                        .child(footer(&p)),
+                        .children(page),
                 ),
         );
+
+    let window = row()
+        .key("window")
+        .role("window")
+        .fill(p.t.bg)
+        .w_full()
+        .h_full()
+        .child(sidebar(s, &p, &k, brand))
+        .child(main);
     layer.extend(notice(s, &k));
     rune_kit::root(window, layer)
 }
@@ -542,14 +580,29 @@ fn notice(s: &App, k: &rune_kit::Kit) -> Vec<El> {
             details,
             open,
         }) => {
+            let copy_details = Button::new(tr(i18n::ERROR_COPY_DETAILS))
+                .variant(ButtonVariant::Outline)
+                .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                    if let Some(Notice::Failed { details, .. }) = &s.notice {
+                        tx.copy(details.clone());
+                    }
+                })
+                .build(k);
+            let close = Button::new(tr(i18n::ERROR_CLOSE))
+                .variant(ButtonVariant::Neutral)
+                .on_press(|s: &mut App| s.notice = None)
+                .build(k);
             Dialog::new("error", *title)
                 .open(*open)
                 .fit()
+                .close_label(tr(i18n::ERROR_CLOSE))
                 .description(details.clone())
+                .footer(row().gap(space::S2).children([copy_details, close]))
                 // Closing the details dismisses the error.
                 .on_close(|s: &mut App| s.notice = None)
                 .build(k, &mut layer);
             Toast::new("failed", *title)
+                .role("alert")
                 .lead(icon(k.glyph.circle_x, 16.0).color(k.c.danger.icon))
                 .action(
                     k,
@@ -559,7 +612,11 @@ fn notice(s: &App, k: &rune_kit::Kit) -> Vec<El> {
                 )
         }
     };
-    let toast = toast.on_close(|s: &mut App| s.notice = None).build(k);
+    let toast = toast
+        .on_hover_change(|s: &mut App, over, _: &mut Tx| s.notice_hovered = over)
+        .on_focus_within_change(|s: &mut App, within, _: &mut Tx| s.notice_focused = within)
+        .on_close(|s: &mut App| s.notice = None)
+        .build(k);
     layer.insert(0, ToastRegion::new().toast(toast).build(k));
     layer
 }
@@ -606,42 +663,160 @@ fn section(p: &Paint, key: &str, title: &str, rows: Vec<El>) -> El {
         .child(card(p, rows))
 }
 
-/// The Advanced section: the same header style as `section`, but the header
-/// is a disclosure button and the card only exists while open. rune-kit's
-/// `Collapsible` fixes its title to the form-control tokens, so matching the
-/// section headers means building the row here.
-fn advanced_section(p: &Paint, k: &rune_kit::Kit, title: &str, open: bool, rows: Vec<El>) -> El {
-    let arrow = if open {
-        k.glyph.triangle_down
-    } else {
-        k.glyph.triangle_right
-    };
-    let label = row()
-        .gap(space::S1)
-        .center_y()
-        .a11y_hidden()
-        .child(text(title).font(type_::SECTION).color(p.t.text_secondary))
-        .child(icon(arrow, 12.0).color(p.t.text_secondary));
-    let header = row()
-        .key("header")
-        .w_full()
-        .min_h(32.0)
-        .center_y()
-        .px(space::S3)
-        .radius(radius::SM)
-        .hover(p.t.hover)
-        .press(p.t.press)
-        .focusable(true)
-        .role("button")
-        .label(title)
-        .expanded(open)
-        .on_press(|s: &mut App| s.advanced_open = !s.advanced_open)
-        .child(label);
-    let mut section = col().key("advanced").gap(space::S2).child(header);
-    if open {
-        section = section.child(card(p, rows));
+fn sidebar(s: &App, p: &Paint, k: &rune_kit::Kit, brand: El) -> El {
+    let mut sidebar = Sidebar::new()
+        .label(tr(i18n::TITLE))
+        .header_padding(HEADER_HEIGHT, 16.0)
+        .row_gap(2.0)
+        .header(brand);
+    // No full set of fitting kit glyphs exists, so the rows stay text-only.
+    for page in Page::ALL {
+        let selected = s.page == page;
+        let mut item = SidebarRow::new(page.title())
+            .selected(selected)
+            .on_select(move |s: &mut App, _: &mut Tx| s.page = page)
+            .build(k)
+            .key(page.key());
+        if selected {
+            // The kit's pressed fill stacks on the sidebar's tint and turns a
+            // heavy gray; draw the selection as the segmented control's
+            // indicator instead, which doesn't react to hover or press.
+            item = item
+                .fill(k.c.bg_base)
+                .box_shadow(Shadow {
+                    spread: 0.5,
+                    color: k.c.border_strong,
+                    ..Default::default()
+                })
+                .hover(Color::TRANSPARENT)
+                .press(Color::TRANSPARENT);
+        }
+        sidebar = sidebar.child(item);
     }
-    section
+    // The window draws no title bar, so the sidebar background moves it.
+    col()
+        .key("sidebar-pane")
+        .w(SIDEBAR_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .fill(p.t.control_track)
+        .border_sides([0.0, p.hair, 0.0, 0.0], p.t.separator)
+        .window_drag()
+        .child(sidebar.build(k))
+}
+
+fn sidebar_brand(s: &App, p: &Paint, k: &rune_kit::Kit, dark: bool) -> El {
+    row()
+        .key("brand")
+        .gap(space::S2)
+        .center_y()
+        .child(logo(s.logos.as_ref(), dark, SIDEBAR_LOGO_SIZE))
+        .child(
+            col()
+                .key("brand-text")
+                .gap(space::S1)
+                .child(
+                    text(tr(i18n::TITLE))
+                        .font(TextStyle::new(15.0, 600.0))
+                        .color(p.t.text),
+                )
+                .child(
+                    text(tr(i18n::TAGLINE))
+                        .font(k.ty.caption())
+                        .color(p.t.text_secondary),
+                ),
+        )
+}
+
+/// The window draws no title bar, so the page header moves it.
+fn page_title(p: &Paint, title: &str) -> El {
+    row()
+        .key("page-header")
+        .w_full()
+        .h(HEADER_HEIGHT)
+        .px(space::S6)
+        .center_y()
+        .window_drag()
+        .child(
+            text(title)
+                .key("page-title")
+                .font(TextStyle::new(20.0, 600.0))
+                .color(p.t.text),
+        )
+}
+
+fn page_banners(s: &App, k: &rune_kit::Kit) -> Vec<El> {
+    let mut banners = Vec::new();
+    let im = match (&s.status, s.page) {
+        (_, Page::About) => None,
+        (Status::NotInstalled, _) => Some((i18n::BANNER_NOT_INSTALLED, i18n::IM_INSTALL)),
+        (Status::Mismatch(_), _) => Some((i18n::BANNER_INCOMPATIBLE, i18n::IM_REINSTALL)),
+        _ => None,
+    };
+    if let Some((message, label)) = im {
+        banners.push(banner(
+            k,
+            "im-banner",
+            tr(message),
+            tr(label),
+            ButtonVariant::Contrast,
+            App::install,
+        ));
+    }
+    if s.invalid {
+        banners.push(banner(
+            k,
+            "settings-banner",
+            tr(i18n::BANNER_SETTINGS_UNREADABLE),
+            tr(i18n::BANNER_RESET_SETTINGS),
+            ButtonVariant::Outline,
+            App::reset_settings,
+        ));
+    }
+    banners
+}
+
+fn banner(
+    k: &rune_kit::Kit,
+    key: &str,
+    message: &str,
+    label: &str,
+    variant: ButtonVariant,
+    on_press: fn(&mut App),
+) -> El {
+    Callout::warning()
+        .description(message)
+        .trailing(
+            Button::new(label)
+                .variant(variant)
+                .on_press(on_press)
+                .build(k),
+        )
+        .build(k)
+        .key(key)
+}
+
+fn about_header(s: &App, p: &Paint, k: &rune_kit::Kit, dark: bool) -> El {
+    let version = format(
+        i18n::ABOUT_VERSION,
+        &[("version", &env!("CARGO_PKG_VERSION"))],
+    );
+    col()
+        .key("about-header")
+        .items_center()
+        .gap(space::S2)
+        .child(logo(s.logos.as_ref(), dark, LOGO_SIZE).mb(space::S2))
+        .child(
+            text(tr(i18n::TITLE))
+                .font(TextStyle::new(20.0, 600.0))
+                .color(p.t.text),
+        )
+        .child(
+            text(tr(i18n::TAGLINE))
+                .font(type_::BODY)
+                .color(p.t.text_secondary),
+        )
+        .child(text(version).font(k.ty.caption()).color(p.t.text_secondary))
 }
 
 fn card(p: &Paint, rows: Vec<El>) -> El {
@@ -743,37 +918,28 @@ fn hint(style: &MarkdownStyle, text: &str) -> El {
     Markdown::new(text).render(style)
 }
 
-/// The centered version, GitHub link, and copyright line.
-fn footer(p: &Paint) -> El {
+/// The GitHub link and copyright line.
+fn about_footer(p: &Paint, k: &rune_kit::Kit) -> El {
     const FOOTER: TextStyle = TextStyle::new(12.0, 400.0);
-    let github = "GitHub";
-    let github = rich(
-        github,
-        vec![Span::new(0, github.len()).underline(p.t.text_secondary)],
-    )
-    .font(FOOTER)
-    .color(p.t.text_secondary)
-    .href("https://github.com/lqmanh/uviet");
+    let github = Link::new("GitHub")
+        .variant(LinkVariant::Muted)
+        .underline(LinkUnderline::Always)
+        .font(FOOTER)
+        .href("https://github.com/lqmanh/uviet")
+        .build(k);
     let muted = |value: &str| text(value).font(FOOTER).color(p.t.text_secondary);
-    let separator = || muted("·");
     row()
         .key("footer")
         .center_y()
         .justify_center()
         .gap(space::S1)
-        .children([
-            muted(concat!("v", env!("CARGO_PKG_VERSION"))),
-            separator(),
-            github,
-            separator(),
-            muted("© 2026 Manh Luong"),
-        ])
+        .children([github, muted("·"), muted("© 2026 Manh Luong")])
 }
 
 /// The app icon in the variant that contrasts with the window: the cream
 /// tile on a dark window, the ink tile on a light one.
-fn logo(logos: Option<&Logos>, dark: bool) -> El {
-    let logo = el().key("logo").size(LOGO_SIZE, LOGO_SIZE).a11y_hidden();
+fn logo(logos: Option<&Logos>, dark: bool, size: f32) -> El {
+    let logo = el().key("logo").size(size, size).a11y_hidden();
     let image = logos.map(|logos| if dark { &logos.light } else { &logos.dark });
     match image.filter(|image| image.size().is_some()) {
         Some(image) => logo.pixels_fit(image.pixels(), SurfaceFit::Fit),
