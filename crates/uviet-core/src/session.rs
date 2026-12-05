@@ -31,9 +31,13 @@ impl Default for Config {
 /// One client's composition session.
 pub struct Session {
     engine: UltraFastViEngine,
-    /// The current composition was primed from text already in the client,
-    /// so its raw keys are ours rather than the user's.
+    /// The current composition was primed from text that differs from its
+    /// replayed keys, so the raw keys are ours rather than the user's.
     seeded: bool,
+    /// What Backspace left that the engine can't reread, such as `ther`
+    /// from an English `there`. It stays marked so another Backspace can
+    /// still reach a word that rereads; any other key commits it first.
+    pending: String,
 }
 
 impl Session {
@@ -51,11 +55,12 @@ impl Session {
         Self {
             engine,
             seeded: false,
+            pending: String::new(),
         }
     }
 
     pub fn is_composing(&self) -> bool {
-        self.engine.is_composing_diff()
+        !self.pending.is_empty() || self.engine.is_composing_diff()
     }
 
     /// Prime the session with text that is already in the client: replay
@@ -80,8 +85,7 @@ impl Session {
     /// Reset and replay `keys`; true when the engine renders `text`, with
     /// the tone on either vowel.
     fn try_seed(&mut self, text: &str, keys: &str) -> bool {
-        self.engine.reset_diff();
-        self.seeded = false;
+        self.reset();
         for ch in keys.chars() {
             self.engine.feed_diff(ch);
         }
@@ -92,7 +96,7 @@ impl Session {
             self.engine.reset_diff();
             return false;
         }
-        self.seeded = true;
+        self.seeded = keys != text;
         true
     }
 
@@ -115,8 +119,7 @@ impl Session {
         if !shown.is_empty() {
             edits.push(Edit::CommitText(shown));
         }
-        self.engine.reset_diff();
-        self.seeded = false;
+        self.reset();
         Outcome {
             edits,
             disposition: Disposition::Pass,
@@ -129,9 +132,14 @@ impl Session {
     pub fn reset(&mut self) {
         self.engine.reset_diff();
         self.seeded = false;
+        self.pending.clear();
     }
 
     pub fn handle(&mut self, key: KeyEvent) -> Outcome {
+        if !self.pending.is_empty() && key.key != Key::Backspace {
+            let pending = std::mem::take(&mut self.pending);
+            return start_composition(pending, self.handle(key));
+        }
         // Chords insert or delete text the engine never sees.
         if key.chord {
             return self.finish();
@@ -162,7 +170,9 @@ impl Session {
 
     /// The engine's shown text: empty when it is not composing.
     pub fn shown(&self) -> String {
-        if self.is_composing() {
+        if !self.pending.is_empty() {
+            self.pending.clone()
+        } else if self.engine.is_composing_diff() {
             self.engine.current_output_diff().to_string()
         } else {
             String::new()
@@ -196,22 +206,14 @@ impl Session {
         }
         let mut rest = self.shown();
         rest.pop();
-        if rest.is_empty() {
-            self.reset();
-            return Outcome {
-                edits: vec![Edit::SetComposition(String::new())],
-                disposition: Disposition::Consume,
-            };
-        }
         // Reread the shorter word so the next key edits it, the same way
         // direct rendering picks up a word from the screen.
-        let edit = if self.seed(&rest) {
-            Edit::SetComposition(rest)
-        } else {
-            Edit::CommitText(rest)
-        };
+        let reread = self.seed(&rest);
+        if !reread && !rest.is_empty() {
+            self.pending = rest.clone();
+        }
         Outcome {
-            edits: vec![edit],
+            edits: vec![Edit::SetComposition(rest)],
             disposition: Disposition::Consume,
         }
     }
@@ -286,7 +288,7 @@ impl Session {
     }
 }
 
-/// Commit the seeded word, then show the replay's new composition.
+/// Commit `word`, then apply the outcome of the key that follows it.
 fn start_composition(word: String, mut outcome: Outcome) -> Outcome {
     let mut edits = Vec::with_capacity(outcome.edits.len() + 1);
     edits.push(Edit::CommitText(word));

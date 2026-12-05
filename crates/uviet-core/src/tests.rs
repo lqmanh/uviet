@@ -200,9 +200,12 @@ fn backspace_deletes_one_character_or_passes_through() {
         // The rest is reread, so a tone key still edits it.
         ("vieetj\x08s", "viế"),
         ("tieengs\x08f", "tiền"),
-        // "vieetjx" shows its raw keys; "vieetj" can't be reread, so it is
-        // kept as plain text and "a" starts a new word.
+        // "vieetjx" shows its raw keys; "vieetj" can't be reread, so it
+        // stays plain and "a" starts a new word.
         ("vieetjx\x08a", "vieetja"),
+        // "ther" can't be reread either, but another Backspace reaches
+        // "the", which can, so the word ends as if typed fresh.
+        ("there\x08\x08s", "thé"),
     ] {
         let mut s = Session::new(Config::default());
         assert_eq!(feed(&mut s, typed), expected, "{typed:?}");
@@ -530,6 +533,14 @@ fn seed_then_typing_edits_the_seeded_word() {
             Edit::SetComposition(expected.to_string()),
         );
     }
+
+    // A plain seeded word's keys are its text, so the guard must not fire.
+    let mut session = seeded(Config::default(), "the");
+    session.handle(KeyEvent::char('r'));
+    assert_edit(
+        &session.handle(KeyEvent::char('e')),
+        Edit::SetComposition("there".to_string()),
+    );
 }
 
 #[test]
