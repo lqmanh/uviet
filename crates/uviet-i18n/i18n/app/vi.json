@@ -1,4 +1,6 @@
 {
+  "about.acknowledgments": "Lời cảm ơn",
+  "about.sourceCode": "Mã nguồn",
   "about.title": "Giới thiệu",
   "about.version": "Phiên bản {{version}}",
   "advanced.developerMode": "Chế độ nhà phát triển",

@@ -14,4 +14,5 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo install --locked --features cli cargo-about
       - run: cargo xtask bundle

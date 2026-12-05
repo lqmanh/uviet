@@ -134,6 +134,7 @@ fn bundle(sh: &Shell, release: bool) -> Result<PathBuf> {
             .quiet()
             .run()?;
     }
+    acknowledgments(sh, &resources)?;
     cmd!(sh, "codesign --force --sign - {app}").quiet().run()?;
     println!("bundled {}", app.display());
     Ok(app)
@@ -400,6 +401,48 @@ fn svg(size: u32, body: &str) -> String {
 </svg>
 "#
     )
+}
+
+/// Generate the bundled acknowledgments from cargo-about's output plus the
+/// licenses cargo-about cannot see: UViet itself and the two fonts.
+fn acknowledgments(sh: &Shell, resources: &Path) -> Result<()> {
+    let root = root();
+    let config = root.join("xtask/about.toml");
+    let template = root.join("xtask/about.hbs");
+    let ui_manifest = root.join("crates/uviet-ui/Cargo.toml");
+    let im_manifest = root.join("crates/uviet-macos/Cargo.toml");
+    let uviet = cmd!(
+        sh,
+        "cargo about generate --locked --fail --config {config} --manifest-path {ui_manifest} {template}"
+    )
+    .read()?;
+    let uvietim = cmd!(
+        sh,
+        "cargo about generate --locked --fail --config {config} --manifest-path {im_manifest} {template}"
+    )
+    .read()?;
+
+    let parts = [
+        ("UViet", fs::read_to_string(root.join("LICENSE"))?),
+        ("UViet dependencies", uviet),
+        ("UVietIM dependencies", uvietim),
+        (
+            "JetBrains Mono",
+            fs::read_to_string(root.join("assets/fonts/JetBrainsMono-OFL.txt"))?,
+        ),
+        (
+            "Inter",
+            fs::read_to_string(root.join("assets/fonts/Inter-OFL.txt"))?,
+        ),
+    ];
+    let mut text = String::new();
+    for (title, body) in parts {
+        text.push_str(&format!("{title}\n\n{}\n\n", body.trim()));
+    }
+    let path = resources.join("Acknowledgments.txt");
+    sh.write_file(&path, text)?;
+    println!("wrote {}", path.display());
+    Ok(())
 }
 
 /// The iconset and menu TIFFs need macOS's iconutil, sips and tiffutil.

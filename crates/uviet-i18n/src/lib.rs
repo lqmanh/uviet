@@ -42,6 +42,8 @@ pub const ADVANCED_RECENT_KEYS: Key = Key::named(KEYS, "advanced.recentKeys");
 pub const ADVANCED_RECENT_KEYS_HINT: Key = Key::named(KEYS, "advanced.recentKeysHint");
 pub const ADVANCED_RECENT_KEYS_OFF: Key = Key::named(KEYS, "advanced.recentKeysOff");
 
+pub const ABOUT_ACKNOWLEDGMENTS: Key = Key::named(KEYS, "about.acknowledgments");
+pub const ABOUT_SOURCE_CODE: Key = Key::named(KEYS, "about.sourceCode");
 pub const ABOUT_TITLE: Key = Key::named(KEYS, "about.title");
 pub const ABOUT_VERSION: Key = Key::named(KEYS, "about.version");
 

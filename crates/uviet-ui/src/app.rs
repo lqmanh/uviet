@@ -505,7 +505,6 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::About => vec![
             about_header(s, &p, &k, dark),
             section(&p, "input-method", tr(i18n::IM_SECTION), im_rows),
-            about_footer(&p, &k),
         ],
     };
     let mut page = Vec::new();
@@ -817,6 +816,7 @@ fn about_header(s: &App, p: &Paint, k: &rune_kit::Kit, dark: bool) -> El {
                 .color(p.t.text_secondary),
         )
         .child(text(version).font(k.ty.caption()).color(p.t.text_secondary))
+        .child(about_links(p, k))
 }
 
 fn card(p: &Paint, rows: Vec<El>) -> El {
@@ -918,22 +918,34 @@ fn hint(style: &MarkdownStyle, text: &str) -> El {
     Markdown::new(text).render(style)
 }
 
-/// The GitHub link and copyright line.
-fn about_footer(p: &Paint, k: &rune_kit::Kit) -> El {
+/// The source, acknowledgments and copyright line.
+fn about_links(p: &Paint, k: &rune_kit::Kit) -> El {
     const FOOTER: TextStyle = TextStyle::new(12.0, 400.0);
-    let github = Link::new("GitHub")
+    let source = Link::new(tr(i18n::ABOUT_SOURCE_CODE))
         .variant(LinkVariant::Muted)
         .underline(LinkUnderline::Always)
         .font(FOOTER)
         .href("https://github.com/lqmanh/uviet")
         .build(k);
+    let acknowledgments = Link::new(tr(i18n::ABOUT_ACKNOWLEDGMENTS))
+        .variant(LinkVariant::Muted)
+        .underline(LinkUnderline::Always)
+        .font(FOOTER)
+        .on_press(|_: &mut App| installer::open_acknowledgments())
+        .build(k);
     let muted = |value: &str| text(value).font(FOOTER).color(p.t.text_secondary);
     row()
-        .key("footer")
+        .key("links")
         .center_y()
         .justify_center()
         .gap(space::S1)
-        .children([github, muted("·"), muted("© 2026 Manh Luong")])
+        .children([
+            source,
+            muted("·"),
+            acknowledgments,
+            muted("·"),
+            muted("© 2026 Manh Luong"),
+        ])
 }
 
 /// The app icon in the variant that contrasts with the window: the cream

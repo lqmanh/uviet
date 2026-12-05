@@ -104,6 +104,19 @@ pub(super) fn open_system_settings() {
         .status();
 }
 
+/// Open the bundled notices with the default app.
+pub(super) fn open_acknowledgments() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(contents) = exe.parent().and_then(|path| path.parent()) else {
+        return;
+    };
+    let _ = Command::new("open")
+        .arg(contents.join("Resources/Acknowledgments.txt"))
+        .status();
+}
+
 pub(super) fn uninstall() -> Result<String, String> {
     let Some(installed) = installed_app() else {
         return Ok("nothing installed".into());

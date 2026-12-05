@@ -1,4 +1,6 @@
 {
+  "about.acknowledgments": "Acknowledgments",
+  "about.sourceCode": "Source Code",
   "about.title": "About",
   "about.version": "Version {{version}}",
   "advanced.developerMode": "Developer mode",

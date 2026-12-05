@@ -22,6 +22,7 @@ cargo xtask bundle   # UVietIM.app + UViet.app under target/bundle
 
 - UI dev loop: `cargo run -p uviet-ui` (Install is disabled, since there is no bundled input method).
 - Input-method dev loop: `cargo xtask install` — bundles, copies UViet.app to ~/Applications and runs its install mode.
+- Bundling needs [`cargo-about`](https://github.com/EmbarkStudios/cargo-about): `cargo install --locked --features cli cargo-about`.
 - `cargo xtask dmg` packages the disk image; `cargo xtask uninstall` reverses an install.
 
 Rune is pinned to a development revision, with the matching `[patch.crates-io]` entries in `Cargo.toml`.

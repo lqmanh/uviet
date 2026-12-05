@@ -1,0 +1,21 @@
+# Licenses accepted for the crates linked into UViet and UVietIM.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+]
+
+# Both macOS architectures UViet ships for.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+# The shipped binaries use neither build scripts nor dev dependencies.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# UViet's own crates are covered by the MIT license at the top of the file.
+private = { ignore = true }
