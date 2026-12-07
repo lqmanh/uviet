@@ -174,6 +174,18 @@ fn spell_and_tone(text: &str) -> Option<(Spelling, Option<Tone>)> {
     Some((spell, tone))
 }
 
+/// Whether `shown` is `word` without its tone, followed by `key` twice: a
+/// doubled tone key the engine kept as two letters, as in `bess`.
+pub(crate) fn doubled_tone_key(word: &str, key: char, shown: &str) -> bool {
+    let (Some((mut spell, Some(_))), Some((shown, None))) =
+        (spell_and_tone(word), spell_and_tone(shown))
+    else {
+        return false;
+    };
+    spell.extend([(key, None); 2]);
+    spell == shown
+}
+
 fn modifier_key(modifier: Modifier, base: char, method: InputMethod) -> char {
     match method {
         InputMethod::Telex | InputMethod::SimpleTelex => match modifier {

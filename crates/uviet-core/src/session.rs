@@ -156,6 +156,7 @@ impl Session {
         };
         if let Some(word) = seeded_word
             && self.shows_raw_keys()
+            && !matches!(key.key, Key::Char(ch) if crate::seed::doubled_tone_key(&word, ch, &self.shown()))
         {
             // The engine fell back to its raw keys: commit the seeded word
             // and start a new composition with this key.

@@ -207,6 +207,10 @@ fn backspace_deletes_one_character_or_passes_through() {
         // "ther" can't be reread either, but another Backspace reaches
         // "the", which can, so the word ends as if typed fresh.
         ("there\x08\x08s", "thé"),
+        // Doubling the tone key cancels the tone; the engine keeps both letters.
+        ("best\x08s", "bess"),
+        // "tẽt" is invalid: the reread word stays and "t" starts a new one.
+        ("texn\x08t", "tẽt"),
     ] {
         let mut s = Session::new(Config::default());
         assert_eq!(feed(&mut s, typed), expected, "{typed:?}");
@@ -597,6 +601,15 @@ fn invalid_key_on_a_seeded_word_starts_a_new_composition() {
                 Edit::SetComposition("x".to_string()),
             ],
         ),
+        // The key repeats the last reread key, but it is not a tone cancel.
+        (
+            "tên",
+            Key::Char('n'),
+            vec![
+                Edit::CommitText("tên".to_string()),
+                Edit::SetComposition("n".to_string()),
+            ],
+        ),
         // A valid edit and a modifier cancel stay in the seeded composition.
         (
             "Việt",
@@ -607,6 +620,12 @@ fn invalid_key_on_a_seeded_word_starts_a_new_composition() {
             "ă",
             Key::Char('w'),
             vec![Edit::SetComposition("aw".to_string())],
+        ),
+        // A tone cancel keeps both letters.
+        (
+            "bé",
+            Key::Char('s'),
+            vec![Edit::SetComposition("bess".to_string())],
         ),
     ] {
         let mut session = seeded(Config::default(), word);
