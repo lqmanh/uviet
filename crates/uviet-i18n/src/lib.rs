@@ -42,6 +42,16 @@ pub const ADVANCED_RECENT_KEYS: Key = Key::named(KEYS, "advanced.recentKeys");
 pub const ADVANCED_RECENT_KEYS_HINT: Key = Key::named(KEYS, "advanced.recentKeysHint");
 pub const ADVANCED_RECENT_KEYS_OFF: Key = Key::named(KEYS, "advanced.recentKeysOff");
 
+pub const APPS_TITLE: Key = Key::named(KEYS, "apps.title");
+pub const APPS_LANGUAGE_PER_APP: Key = Key::named(KEYS, "apps.languagePerApp");
+pub const APPS_LANGUAGE_PER_APP_HINT: Key = Key::named(KEYS, "apps.languagePerAppHint");
+pub const APPS_PINNED: Key = Key::named(KEYS, "apps.pinned");
+pub const APPS_ADD: Key = Key::named(KEYS, "apps.add");
+pub const APPS_CHOOSE: Key = Key::named(KEYS, "apps.choose");
+pub const APPS_EMPTY: Key = Key::named(KEYS, "apps.empty");
+pub const APPS_REMOVE: Key = Key::named(KEYS, "apps.remove");
+pub const APPS_NO_IDENTIFIER: Key = Key::named(KEYS, "apps.noIdentifier");
+
 pub const ABOUT_ACKNOWLEDGMENTS: Key = Key::named(KEYS, "about.acknowledgments");
 pub const ABOUT_SOURCE_CODE: Key = Key::named(KEYS, "about.sourceCode");
 pub const ABOUT_TITLE: Key = Key::named(KEYS, "about.title");
@@ -66,6 +76,7 @@ pub const THEME_SYSTEM: Key = Key::named(KEYS, "theme.system");
 pub const THEME_LIGHT: Key = Key::named(KEYS, "theme.light");
 pub const THEME_DARK: Key = Key::named(KEYS, "theme.dark");
 
+pub const ERROR_ADD_APP: Key = Key::named(KEYS, "error.addApp");
 pub const ERROR_CLOSE: Key = Key::named(KEYS, "error.close");
 pub const ERROR_COPY_DETAILS: Key = Key::named(KEYS, "error.copyDetails");
 pub const ERROR_DETAILS: Key = Key::named(KEYS, "error.details");

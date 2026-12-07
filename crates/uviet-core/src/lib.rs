@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod app_language;
 mod key;
 mod outcome;
 pub mod recording;
@@ -13,6 +14,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+pub use crate::app_language::{AppLanguage, PinnedApp, RememberedLanguages, language_for_app};
 pub use crate::key::{Key, KeyEvent};
 pub use crate::outcome::{Disposition, Edit, Outcome};
 pub use crate::session::{Config, Session};

@@ -2,6 +2,7 @@
 //! are locked to the uvie 3.1.6 engine behavior, ported lean from
 //! uvie-mac's `EngineTypingTests` and uvie-host's behavior tests.
 
+use crate::app_language::{AppLanguage, PinnedApp, RememberedLanguages, language_for_app};
 use crate::key::{Key, KeyEvent};
 use crate::outcome::{Disposition, Edit, Outcome};
 use crate::seed::keystrokes;
@@ -269,6 +270,7 @@ fn settings_default_is_the_daily_driver() {
     assert_eq!(settings.toggle_shortcut, ToggleShortcut::ControlShift);
     assert_eq!(settings.theme, Theme::System);
     assert_eq!(settings.language, "vi");
+    assert!(settings.language_per_app && settings.pinned_apps.is_empty());
     // The daily driver reaches the engine intact.
     let config = settings.to_config();
     assert!(config.method == InputMethod::Telex);
@@ -291,6 +293,7 @@ fn settings_missing_fields_default_and_unknown_fields_are_ignored() {
     assert!(!settings.quick_start && !settings.quick_telex && !settings.relaxed_coda);
     assert_eq!(settings.theme, Theme::System);
     assert_eq!(settings.language, "vi");
+    assert!(settings.language_per_app && settings.pinned_apps.is_empty());
 
     let explicit = Settings::parse(r#"{"theme":"dark","language":"en"}"#).unwrap();
     assert_eq!(explicit.theme, Theme::Dark);
@@ -365,6 +368,8 @@ fn settings_write_creates_directories_and_reads_back() {
     let path = dir.join("nested/settings.json");
     let settings = Settings {
         input_method: Method::Vni,
+        language_per_app: false,
+        pinned_apps: vec![terminal()],
         ..Settings::default()
     };
     settings.write_to(&path).unwrap();
@@ -646,4 +651,58 @@ fn seed_rejects_text_it_cannot_replay() {
             "a failed seed leaves the session usable: {text:?}"
         );
     }
+}
+
+fn terminal() -> PinnedApp {
+    PinnedApp {
+        id: "com.apple.Terminal".to_owned(),
+        name: "Terminal".to_owned(),
+        language: AppLanguage::English,
+    }
+}
+
+#[test]
+fn remembered_languages_round_trip() {
+    let dir = std::env::temp_dir().join(format!("uviet-app-languages-{}", std::process::id()));
+    let path = dir.join("app-languages.json");
+    let mut languages = RememberedLanguages::default();
+
+    assert_eq!(languages.get("com.apple.Terminal"), None);
+    assert!(languages.set("com.apple.Terminal", AppLanguage::English));
+    assert!(!languages.set("com.apple.Terminal", AppLanguage::English));
+
+    languages.write_to(&path).unwrap();
+    assert_eq!(RememberedLanguages::read_from(&path), languages);
+    assert!(
+        !path.with_extension("json.tmp").exists(),
+        "no temp file left behind"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn language_for_app_rule() {
+    use AppLanguage::{English, Vietnamese};
+    let on = Settings {
+        pinned_apps: vec![terminal()],
+        ..Settings::default()
+    };
+    let off = Settings {
+        language_per_app: false,
+        ..on.clone()
+    };
+    let mut remembered = RememberedLanguages::default();
+    remembered.set("com.apple.Safari", Vietnamese);
+    let rule = |settings: &Settings, app_id: &str, current| {
+        language_for_app(settings, &remembered, app_id, current)
+    };
+
+    // A pinned app always uses its pinned language.
+    assert_eq!(rule(&on, "com.apple.Terminal", Vietnamese), Some(English));
+    // An unpinned app uses its remembered language.
+    assert_eq!(rule(&on, "com.apple.Safari", English), Some(Vietnamese));
+    // A new app starts in the current language.
+    assert_eq!(rule(&on, "com.example.New", English), Some(English));
+    // The switch off leaves the global language alone.
+    assert_eq!(rule(&off, "com.apple.Terminal", Vietnamese), None);
 }

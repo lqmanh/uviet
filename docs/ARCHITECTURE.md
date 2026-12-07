@@ -20,6 +20,7 @@ Dependencies point toward `uviet-core`, never away from it.
 - Each client gets its own session, so composition state never leaks between apps.
 - Vietnamese and English are modes of one input method rather than separate input sources, so the input method stays active in every app and owns the switch.
 - Settings live in `$XDG_CONFIG_HOME` (default `~/.config/uviet/settings.json`), validated by `uviet-core`. The app replaces the file atomically; the input method re-reads it when a client activates and when the menu opens, and an invalid file leaves the last valid settings in force.
+- With Language per app on, the input method sets an app's language when that app becomes active: the fixed one from settings, otherwise the one last used there, which it keeps in `$XDG_STATE_HOME/uviet/app-languages.json`.
 - Developer mode adds diagnostic tools to the app; when Recent keys is set, the input method keeps the last N key records in memory, and the menu saves them to `$XDG_STATE_HOME/uviet/recordings/` (default `~/.local/state/uviet/recordings/`) and starts a fresh buffer.
 - Composition renders as plain text where the app can report and replace the text around the caret, so apps draw no composition underline. Elsewhere, such as in terminals, it renders as marked text. Global key interception and Accessibility injection aren't used, because they need extra permissions and race with apps.
 - Only the latest major macOS release is supported, built with Command Line Tools rather than Xcode.

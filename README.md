@@ -31,7 +31,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for boundaries and invariants.
 
 ## Next
 
-- Per-app language selection
 - Macros
 - Move seeding, which rebuilds a session from a word already in the document, to uvie-rs
 - Rewrite earlier words once a later word shows the sentence is English (`this is a test`, `didn't`)

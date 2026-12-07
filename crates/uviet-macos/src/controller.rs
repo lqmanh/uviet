@@ -9,7 +9,10 @@ use objc2::{DefinedClass, define_class, msg_send};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
 use objc2_foundation::{NSRange, NSUInteger};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
-use uviet_core::{Disposition, Edit, Key, KeyEvent, Outcome, Session, Settings};
+use uviet_core::{
+    AppLanguage, Disposition, Edit, Key, KeyEvent, Outcome, RememberedLanguages, Session, Settings,
+    language_for_app,
+};
 
 use crate::client::{
     apply_edits, bundle_identifier, client_state, not_found_range, read_prefix,
@@ -19,17 +22,73 @@ use crate::event::{map_event, toggle_chord};
 use crate::recording as mac_recording;
 use uviet_core::recording::{self, BoundaryEvent, FallbackReason};
 
-/// The language is global, shared by every client: English passes every
-/// key through, Vietnamese composes.
+/// The language of the active app. The per-app rule may change it on every
+/// activation; English passes every key through, Vietnamese composes.
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_english() -> bool {
     ENGLISH.load(Ordering::Relaxed)
 }
 
-pub(crate) fn set_english(on: bool) {
+fn set_english(on: bool) {
     ENGLISH.store(on, Ordering::Relaxed);
     crate::menubar::refresh();
+}
+
+thread_local! {
+    /// The app that last activated the input method. Language choices from
+    /// the shortcut and the menu bar are remembered for it.
+    static ACTIVE_APP: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn active_app() -> Option<String> {
+    ACTIVE_APP.with(|app| app.borrow().clone())
+}
+
+fn save_language(remembered: &mut RememberedLanguages, bundle_id: &str, language: AppLanguage) {
+    if remembered.set(bundle_id, language)
+        && let Err(error) = remembered.write()
+    {
+        eprintln!("UViet: cannot save app languages: {error}");
+    }
+}
+
+/// Apply the per-app rule for `client` when it becomes active, and remember
+/// the resulting language for that app.
+fn apply_app_language(client: Option<&AnyObject>) {
+    let Some(bundle_id) = client.and_then(bundle_identifier) else {
+        // Without an identifier, remembering would hit the previous app.
+        ACTIVE_APP.with(|app| *app.borrow_mut() = None);
+        return;
+    };
+    ACTIVE_APP.with(|app| *app.borrow_mut() = Some(bundle_id.clone()));
+    let settings = current_settings();
+    let mut remembered = RememberedLanguages::read();
+    let current = AppLanguage::from_english(is_english());
+    let Some(language) = language_for_app(&settings, &remembered, &bundle_id, current) else {
+        return;
+    };
+    if language != current {
+        set_english(language.is_english());
+    }
+    save_language(&mut remembered, &bundle_id, language);
+}
+
+/// Switch the language and remember the choice for the active app.
+pub(crate) fn select_language(english: bool) {
+    set_english(english);
+    if !current_settings().language_per_app {
+        return;
+    }
+    let Some(bundle_id) = active_app() else {
+        return;
+    };
+    let mut remembered = RememberedLanguages::read();
+    save_language(
+        &mut remembered,
+        &bundle_id,
+        AppLanguage::from_english(english),
+    );
 }
 
 /// The settings file's modification time, or None while it is missing.
@@ -218,9 +277,6 @@ pub struct Ivars {
     /// The last key was a shortcut that may have changed the text or
     /// selection without the app reporting it yet.
     after_shortcut: Cell<bool>,
-    /// The client app identifier for recordings. The outer `None` means it
-    /// has not been read yet; it is cached per activation.
-    app: RefCell<Option<Option<String>>>,
 }
 
 define_class!(
@@ -253,7 +309,6 @@ define_class!(
                 settings: RefCell::new(settings),
                 direct: RefCell::new(None),
                 after_shortcut: Cell::new(false),
-                app: RefCell::new(None),
             });
             // SAFETY: the superclass initializer is invoked on a fully
             // allocated instance with the arguments InputMethodKit passed.
@@ -289,9 +344,9 @@ define_class!(
         fn activate_server(&self, sender: Option<&AnyObject>) {
             // Activation is a session boundary: commit anything a previous
             // context left behind, then forget tracked text.
-            self.ivars().app.replace(None);
             self.finish_with_client(sender, BoundaryEvent::Activate);
             self.reload_settings();
+            apply_app_language(sender);
             // Re-apply the menu bar state in case the input-source
             // notification was missed.
             crate::menubar::update_visibility();
@@ -375,22 +430,12 @@ impl UVietInputController {
         })
     }
 
-    /// The client app identifier, read once per activation. The buffer can
-    /// turn on mid-activation, so the first key reads it then.
-    fn app_identifier(&self, client: &AnyObject) -> Option<String> {
-        let mut cached = self.ivars().app.borrow_mut();
-        if cached.is_none() {
-            *cached = Some(bundle_identifier(client));
-        }
-        cached.clone().flatten()
-    }
-
     /// Finish a recorded key from the session's current state.
     fn record_key_end(&self, client: &AnyObject, consumed: bool) {
         if !recording::is_buffering() {
             return;
         }
-        let app = self.app_identifier(client);
+        let app = active_app();
         let session = self.ivars().session.borrow();
         recording::end_key(
             app,
@@ -610,7 +655,7 @@ impl UVietInputController {
     /// Commits the live composition as shown, so it never gets
     /// reinterpreted under the other language.
     fn toggle_language(&self, client: &AnyObject) {
-        set_english(!is_english());
+        select_language(!is_english());
         self.finish_with_client(Some(client), BoundaryEvent::LanguageToggle);
     }
 

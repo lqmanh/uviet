@@ -2,8 +2,10 @@
 //! `--uninstall` are headless modes so xtask can drive the same code.
 
 mod app;
+mod icons;
 mod installer;
 
+use uviet_core::{AppLanguage, PinnedApp};
 use uviet_i18n as i18n;
 
 fn main() {
@@ -59,6 +61,24 @@ fn run_window() {
                 s.status = installer::Status::UpToDate;
                 s.page = app::Page::General;
             }),
+            ("apps", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::Apps;
+                s.settings.language_per_app = true;
+                s.settings.pinned_apps = sample_apps();
+            }),
+            ("apps-off", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::Apps;
+                s.settings.language_per_app = false;
+                s.settings.pinned_apps = sample_apps();
+            }),
+            ("apps-empty", |s| {
+                s.status = installer::Status::UpToDate;
+                s.page = app::Page::Apps;
+                s.settings.language_per_app = true;
+                s.settings.pinned_apps.clear();
+            }),
             ("advanced", |s| {
                 s.status = installer::Status::UpToDate;
                 s.page = app::Page::Advanced;
@@ -87,6 +107,26 @@ fn run_window() {
         ..rune::AppSpec::new(i18n::tr(i18n::TITLE), SIZE, app::App::initial, app::view)
     };
     rune::App::new(spec).color_scheme(scheme).run();
+}
+
+fn sample_apps() -> Vec<PinnedApp> {
+    vec![
+        PinnedApp {
+            name: "Terminal".to_owned(),
+            id: "com.apple.Terminal".to_owned(),
+            language: AppLanguage::English,
+        },
+        PinnedApp {
+            name: "Visual Studio Code".to_owned(),
+            id: "com.microsoft.VSCode".to_owned(),
+            language: AppLanguage::English,
+        },
+        PinnedApp {
+            name: "Zalo".to_owned(),
+            id: "com.vng.zalo".to_owned(),
+            language: AppLanguage::Vietnamese,
+        },
+    ]
 }
 
 /// A sample install failure for the error scenes.

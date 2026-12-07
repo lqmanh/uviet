@@ -24,7 +24,7 @@ use uviet_i18n::{
     MENU_ENGLISH, MENU_OPEN, MENU_SAVE_RECENT_KEYS, MENU_SHOW_RECORDINGS, MENU_VIETNAMESE, tr,
 };
 
-use crate::controller::{current_settings, is_english, set_english};
+use crate::controller::{current_settings, is_english, select_language};
 use crate::recording as mac_recording;
 use uviet_core::recording;
 
@@ -64,12 +64,12 @@ define_class!(
     impl MenuCommands {
         #[unsafe(method(selectVietnamese:))]
         fn select_vietnamese(&self, _sender: Option<&AnyObject>) {
-            set_english(false);
+            select_language(false);
         }
 
         #[unsafe(method(selectEnglish:))]
         fn select_english(&self, _sender: Option<&AnyObject>) {
-            set_english(true);
+            select_language(true);
         }
 
         #[unsafe(method(openApp:))]

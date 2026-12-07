@@ -1,24 +1,32 @@
-//! The settings window: a source-list sidebar over the Typing, General,
+//! The settings window: a source-list sidebar over the Typing, General, Apps,
 //! Advanced and About pages.
 
 use std::cell::RefCell;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSBundle, NSFileManager, NSString};
+#[cfg(target_os = "macos")]
+use rune::FileDialogOptions;
 use rune::tok::{self, motion, radius, space, type_};
 use rune::{
     Color, ColorScheme, Cx, El, Image, ImageCache, ScrollSpec, Shadow, SurfaceFit, TextStyle, Tx,
     Waker, col, el, icon, row, text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Callout, Dialog, Link, LinkUnderline, LinkVariant, Markdown,
-    MarkdownStyle, NumberField, NumberFieldState, SegmentedControl, Select, SelectAppearance,
-    SelectOption, Sidebar, SidebarRow, Toast, ToastRegion,
+    Button, ButtonVariant, Callout, Dialog, IconButton, IconButtonVariant, Link, LinkUnderline,
+    LinkVariant, Markdown, MarkdownStyle, NumberField, NumberFieldState, SegmentedControl, Select,
+    SelectAppearance, SelectOption, Sidebar, SidebarRow, State, Toast, ToastRegion,
 };
 use uviet_core::{
-    Method, RECENT_KEYS_MAX, RECENT_KEYS_MIN, Settings, Theme as AppTheme, ToggleShortcut,
+    AppLanguage, Method, PinnedApp, RECENT_KEYS_MAX, RECENT_KEYS_MIN, Settings, Theme as AppTheme,
+    ToggleShortcut,
 };
 
 use uviet_i18n::{self as i18n, format, tr};
 
+use crate::icons;
 use crate::installer::{self, Status};
 
 struct Paint {
@@ -60,17 +68,25 @@ struct Logos {
 pub(super) enum Page {
     Typing,
     General,
+    Apps,
     Advanced,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Typing, Page::General, Page::Advanced, Page::About];
+    const ALL: [Page; 5] = [
+        Page::Typing,
+        Page::General,
+        Page::Apps,
+        Page::Advanced,
+        Page::About,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             Page::Typing => "typing",
             Page::General => "general",
+            Page::Apps => "apps",
             Page::Advanced => "advanced",
             Page::About => "about",
         }
@@ -80,6 +96,7 @@ impl Page {
         match self {
             Page::Typing => tr(i18n::TYPING_TITLE),
             Page::General => tr(i18n::GENERAL_TITLE),
+            Page::Apps => tr(i18n::APPS_TITLE),
             Page::Advanced => tr(i18n::ADVANCED_TITLE),
             Page::About => tr(i18n::ABOUT_TITLE),
         }
@@ -211,6 +228,64 @@ impl App {
         self.save();
     }
 
+    fn set_app_language(&mut self, app_id: &str, language: AppLanguage) {
+        if let Some(app) = self
+            .settings
+            .pinned_apps
+            .iter_mut()
+            .find(|app| app.id == app_id)
+        {
+            app.language = language;
+            self.save();
+        }
+    }
+
+    fn remove_app(&mut self, app_id: &str) {
+        let before = self.settings.pinned_apps.len();
+        self.settings.pinned_apps.retain(|app| app.id != app_id);
+        if self.settings.pinned_apps.len() != before {
+            self.save();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn choose_app(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: tr(i18n::APPS_CHOOSE).into(),
+            directory: Some("/Applications".into()),
+            ..Default::default()
+        }
+        .filter(tr(i18n::APPS_TITLE), &["app"]);
+        tx.open_file(options, |s: &mut App, result, _| match result {
+            Ok(Some(path)) => s.add_app_from_path(&path),
+            Ok(None) => {}
+            Err(error) => s.fail(tr(i18n::ERROR_ADD_APP), error.to_string()),
+        });
+    }
+
+    /// The picker and app metadata are macOS-only; elsewhere the row is inert.
+    #[cfg(not(target_os = "macos"))]
+    fn choose_app(&mut self, _tx: &mut Tx) {}
+
+    #[cfg(target_os = "macos")]
+    fn add_app_from_path(&mut self, path: &Path) {
+        match app_info(path) {
+            Ok(app) => {
+                if self
+                    .settings
+                    .pinned_apps
+                    .iter()
+                    .any(|pinned| pinned.id == app.id)
+                {
+                    return;
+                }
+                self.settings.pinned_apps.push(app);
+                self.save();
+            }
+            Err(error) => self.fail(tr(i18n::ERROR_ADD_APP), error),
+        }
+    }
+
     fn fail(&mut self, title: &'static str, details: String) {
         self.notify(Notice::Failed {
             title,
@@ -232,6 +307,25 @@ impl App {
             *open = true;
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn app_info(path: &Path) -> Result<PinnedApp, String> {
+    let no_identifier = || tr(i18n::APPS_NO_IDENTIFIER).to_owned();
+    let path = NSString::from_str(&path.to_string_lossy());
+    let bundle = NSBundle::bundleWithPath(&path).ok_or_else(no_identifier)?;
+    let app_id = bundle
+        .bundleIdentifier()
+        .ok_or_else(no_identifier)?
+        .to_string();
+    let name = NSFileManager::defaultManager()
+        .displayNameAtPath(&path)
+        .to_string();
+    Ok(PinnedApp {
+        id: app_id,
+        name,
+        language: AppLanguage::English,
+    })
 }
 
 /// Times the toast: starts its clock when it first shows and closes it when
@@ -501,6 +595,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
             section(&p, "interface", tr(i18n::GENERAL_INTERFACE), interface_rows),
             section(&p, "shortcuts", tr(i18n::GENERAL_SHORTCUTS), vec![shortcut]),
         ],
+        Page::Apps => apps_page(s, &p, &k, &hint_style),
         Page::Advanced => vec![card(&p, advanced_rows)],
         Page::About => vec![
             about_header(s, &p, &k, dark),
@@ -549,6 +644,141 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(main);
     layer.extend(notice(s, &k));
     rune_kit::root(window, layer)
+}
+
+fn apps_page(s: &App, p: &Paint, k: &rune_kit::Kit, hint_style: &MarkdownStyle) -> Vec<El> {
+    let enabled = s.settings.language_per_app;
+    let switch = toggle_row(
+        p,
+        "language-per-app",
+        tr(i18n::APPS_LANGUAGE_PER_APP),
+        Some(hint(hint_style, tr(i18n::APPS_LANGUAGE_PER_APP_HINT))),
+        enabled,
+        |s: &mut App| s.settings.language_per_app ^= true,
+    );
+
+    let mut rows = Vec::new();
+    if s.settings.pinned_apps.is_empty() {
+        rows.push(empty_apps_row(p));
+    } else {
+        for app in &s.settings.pinned_apps {
+            rows.push(app_row(p, k, app, enabled));
+        }
+    }
+    rows.push(add_app_row(p, enabled));
+
+    let list = section(p, "pinned-apps", tr(i18n::APPS_PINNED), rows).opacity(if enabled {
+        1.0
+    } else {
+        0.45
+    });
+
+    vec![card(p, vec![switch]), list]
+}
+
+fn app_row(p: &Paint, k: &rune_kit::Kit, app: &PinnedApp, enabled: bool) -> El {
+    let selected = match app.language {
+        AppLanguage::Vietnamese => 0,
+        AppLanguage::English => 1,
+    };
+    let items = [
+        (tr(i18n::MENU_VIETNAMESE), &icons::VI),
+        (tr(i18n::MENU_ENGLISH), &icons::EN),
+    ];
+    let app_id = app.id.as_str();
+    let mut language =
+        SegmentedControl::icons_only(&items, Some(selected)).segment_size(40.0, 28.0);
+    if enabled {
+        let picked = app.id.clone();
+        language = language.on_pick(move |s: &mut App, choice, _| {
+            s.set_app_language(
+                &picked,
+                if choice == 0 {
+                    AppLanguage::Vietnamese
+                } else {
+                    AppLanguage::English
+                },
+            );
+        });
+    } else {
+        language = language
+            .segment_state(0, State::Disabled)
+            .segment_state(1, State::Disabled);
+    }
+    let language = language.build(k);
+
+    let mut remove = IconButton::new(&icons::X)
+        .variant(IconButtonVariant::GhostDanger)
+        .label(tr(i18n::APPS_REMOVE))
+        .disabled(!enabled);
+    if enabled {
+        let removed = app.id.clone();
+        remove = remove.on_press(move |s: &mut App| s.remove_app(&removed));
+    }
+    let remove = remove.build(k);
+
+    let labels = col()
+        .key("label")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(space::S1)
+        .child(text(app.name.as_str()).font(type_::BODY).color(p.t.text))
+        .child(
+            text(app.id.as_str())
+                .font(k.ty.caption())
+                .color(p.t.text_secondary),
+        );
+
+    row()
+        .key(format!("app-{app_id}"))
+        .min_h(48.0)
+        .px(space::S3)
+        .center_y()
+        .justify_between()
+        .gap(space::S2)
+        .child(labels)
+        .child(row().gap(space::S2).children([language, remove]))
+}
+
+fn empty_apps_row(p: &Paint) -> El {
+    row()
+        .key("apps-empty")
+        .min_h(72.0)
+        .px(space::S3)
+        .py(space::S3)
+        .center_y()
+        .justify_center()
+        .child(
+            text(tr(i18n::APPS_EMPTY))
+                .font(type_::BODY)
+                .color(p.t.text_secondary),
+        )
+}
+
+fn add_app_row(p: &Paint, enabled: bool) -> El {
+    let mut add = row()
+        .key("add-app")
+        .min_h(48.0)
+        .px(space::S3)
+        .center_y()
+        .gap(space::S2)
+        .child(icon(&icons::PLUS, 16.0).color(p.t.text_secondary))
+        .child(
+            text(tr(i18n::APPS_ADD))
+                .font(type_::BODY)
+                .color(p.t.text_secondary),
+        );
+    if enabled {
+        add = add
+            .role("button")
+            .label(tr(i18n::APPS_ADD))
+            .focusable(true)
+            .hover(p.t.hover)
+            .press(p.t.press)
+            .on_press_tx(|s: &mut App, tx: &mut Tx| s.choose_app(tx));
+    }
+    add
 }
 
 /// The toast for the current notice, and an error's details dialog.

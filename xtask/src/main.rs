@@ -314,22 +314,23 @@ impl Mark {
     /// Vietnamese: the app icon as a template image, the glyph knocked out
     /// of a filled tile. The fill, not the 3 px horn, tells the languages
     /// apart at 16 pt.
-    fn menu_vi(&self) -> String {
+    fn menu_vi(&self, color: &str, mask_id: &str) -> String {
         let (tile, inset) = (MENU_TILE, (16.0 - MENU_TILE) / 2.0);
         let scale = GLYPH_SHARE * tile / self.height;
         svg(
             16,
             &format!(
-                r##"  <mask id="glyph" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+                r##"  <mask id="{mask_id}" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
     <rect width="16" height="16" fill="#ffffff"/>
 {}
   </mask>
-  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="#000000" mask="url(#glyph)"/>"##,
+  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="{color}" mask="url(#{mask_id})"/>"##,
                 hairline_glyph(
                     &format!("{} {}", self.horn, self.letter),
                     scale,
                     self.center,
-                    "    "
+                    "    ",
+                    "#000000"
                 ),
                 num(CORNER * tile)
             ),
@@ -338,7 +339,7 @@ impl Mark {
 
     /// English: the letter without the horn in an outlined tile of the same
     /// outer size, so only the fill changes between the languages.
-    fn menu_en(&self) -> String {
+    fn menu_en(&self, color: &str) -> String {
         let line = 1.0;
         // The outline is centered on the path, so pull it in by half its width.
         let (tile, inset) = (MENU_TILE - line, (16.0 - MENU_TILE + line) / 2.0);
@@ -347,10 +348,10 @@ impl Mark {
         svg(
             16,
             &format!(
-                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="none" stroke="#000000" stroke-width="{line}"/>
+                r##"  <rect x="{inset}" y="{inset}" width="{tile}" height="{tile}" rx="{}" fill="none" stroke="{color}" stroke-width="{line}"/>
 {}"##,
                 num(CORNER * MENU_TILE - line / 2.0),
-                hairline_glyph(&self.letter, scale, center, "  ")
+                hairline_glyph(&self.letter, scale, center, "  ", color)
             ),
         )
     }
@@ -366,10 +367,10 @@ const CORNER: f32 = 185.4 / 824.0;
 
 /// A black glyph at menu bar size. A 0.3 pt outline keeps Charm's hairlines
 /// above a pixel at 16 pt.
-fn hairline_glyph(d: &str, scale: f32, center: (f32, f32), indent: &str) -> String {
+fn hairline_glyph(d: &str, scale: f32, center: (f32, f32), indent: &str, color: &str) -> String {
     format!(
         r##"{indent}<g transform="{}">
-{indent}  <path d="{d}" fill="#000000" stroke="#000000" stroke-width="{:.1}" stroke-linejoin="round"/>
+{indent}  <path d="{d}" fill="{color}" stroke="{color}" stroke-width="{:.1}" stroke-linejoin="round"/>
 {indent}</g>"##,
         place(8.0, 8.0, scale, center),
         0.3 / scale
@@ -434,6 +435,10 @@ fn acknowledgments(sh: &Shell, resources: &Path) -> Result<()> {
             "Inter",
             fs::read_to_string(root.join("assets/fonts/Inter-OFL.txt"))?,
         ),
+        (
+            "Lucide",
+            fs::read_to_string(root.join("assets/icon/Lucide-LICENSE.txt"))?,
+        ),
     ];
     let mut text = String::new();
     for (title, body) in parts {
@@ -468,8 +473,8 @@ fn icons(sh: &Shell) -> Result<()> {
     println!("wrote uviet.svg, uviet-dark.svg, {}", icns.display());
 
     for (name, glyph_svg) in [
-        ("menubar-vi", mark.menu_vi()),
-        ("menubar-en", mark.menu_en()),
+        ("menubar-vi", mark.menu_vi("#000000", "glyph")),
+        ("menubar-en", mark.menu_en("#000000")),
     ] {
         sh.write_file(dir.join(format!("{name}.svg")), &glyph_svg)?;
         let glyph = parse_svg(&glyph_svg)?;
@@ -491,5 +496,83 @@ fn icons(sh: &Shell) -> Result<()> {
             .run()?;
         println!("wrote {name}.svg, {}", out.display());
     }
+    ui_icons(sh, &mark)?;
+    Ok(())
+}
+
+/// The Lucide release the UI icons are generated from.
+const LUCIDE_VERSION: &str = "1.88.0";
+
+struct VectorIcon {
+    name: String,
+    icon_name: String,
+    view: f32,
+    body: String,
+}
+
+fn svg_body(svg: &str) -> Result<&str> {
+    let start = svg.find('>').context("SVG root")? + 1;
+    let end = svg.rfind("</svg>").context("SVG close")?;
+    Ok(svg[start..end].trim())
+}
+
+fn lucide_icon(sh: &Shell, file: &'static str) -> Result<VectorIcon> {
+    let url = format!(
+        "https://raw.githubusercontent.com/lucide-icons/lucide/{LUCIDE_VERSION}/icons/{file}.svg"
+    );
+    let svg = cmd!(sh, "curl -fsSL {url}").read()?;
+    let body = format!(
+        r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</g>"#,
+        svg_body(&svg)?
+    );
+    Ok(VectorIcon {
+        name: file.to_uppercase(),
+        icon_name: format!("lucide-{file}"),
+        view: 24.0,
+        body,
+    })
+}
+
+/// Write the icons the Rune settings app draws itself: the menu bar shapes in
+/// `currentColor`, and the Lucide plus/remove glyphs.
+fn ui_icons(sh: &Shell, mark: &Mark) -> Result<()> {
+    let vi = mark.menu_vi("currentColor", "uviet-vi-mask");
+    let en = mark.menu_en("currentColor");
+
+    let icons = vec![
+        VectorIcon {
+            name: "VI".to_owned(),
+            icon_name: "uviet-vi".to_owned(),
+            view: 16.0,
+            body: svg_body(&vi)?.to_owned(),
+        },
+        VectorIcon {
+            name: "EN".to_owned(),
+            icon_name: "uviet-en".to_owned(),
+            view: 16.0,
+            body: svg_body(&en)?.to_owned(),
+        },
+        lucide_icon(sh, "plus")?,
+        lucide_icon(sh, "x")?,
+    ];
+
+    let mut out =
+        String::from("//! @generated by `cargo xtask icons`; do not edit.\n\nuse rune::Icon;\n\n");
+    for icon in icons {
+        out.push_str(&format!(
+            "pub static {}: Icon = Icon {{\n    name: \"{}\",\n    view: {:.1},\n    body: r##\"{}\"##,\n}};\n\n",
+            icon.name, icon.icon_name, icon.view, icon.body
+        ));
+    }
+    let path = root().join("crates/uviet-ui/src/icons.rs");
+    sh.write_file(&path, format!("{}\n", out.trim_end()))?;
+    println!("wrote {}", path.display());
+
+    let license =
+        format!("https://raw.githubusercontent.com/lucide-icons/lucide/{LUCIDE_VERSION}/LICENSE");
+    let license_text = cmd!(sh, "curl -fsSL {license}").read()?;
+    let license_path = root().join("assets/icon/Lucide-LICENSE.txt");
+    sh.write_file(&license_path, license_text)?;
+    println!("wrote {}", license_path.display());
     Ok(())
 }

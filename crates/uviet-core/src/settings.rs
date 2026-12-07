@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::app_language::PinnedApp;
 use crate::session::Config;
 use uvie::InputMethod;
 
@@ -90,6 +91,8 @@ pub struct Settings {
     pub toggle_shortcut: ToggleShortcut,
     pub theme: Theme,
     pub language: String,
+    pub language_per_app: bool,
+    pub pinned_apps: Vec<PinnedApp>,
     pub developer: Developer,
 }
 
@@ -105,6 +108,8 @@ impl Default for Settings {
             toggle_shortcut: ToggleShortcut::default(),
             theme: Theme::System,
             language: "vi".to_owned(),
+            language_per_app: true,
+            pinned_apps: Vec::new(),
             developer: Developer::default(),
         }
     }
